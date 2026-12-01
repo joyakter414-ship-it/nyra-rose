@@ -201,7 +201,7 @@
             <div class="hero-metric-card" data-jump-tab="bookings">
               <span class="hero-metric-label">ACTIVE PIPELINE</span>
               <strong class="hero-metric-val" id="hero-metric-leads">0</strong>
-              <span class="hero-metric-sub">CRM leads &amp; calls</span>
+              <span class="hero-metric-sub" id="hero-metric-leads-sub">CRM leads &amp; calls</span>
             </div>
             <div class="hero-metric-card" data-jump-tab="todos">
               <span class="hero-metric-label">NEXT AI DISPATCH</span>
@@ -256,6 +256,7 @@
           </div>
           <div id="neurons-bar-wrap" class="bar"><div id="neurons-bar"></div></div>
           <p id="requests-caption" class="muted small-text" style="margin: 6px 0;"><span id="requests-today">0</span> inferences today · resets 00:00 UTC (6:00 AM Dhaka)</p>
+          <div id="neurons-quota-alert" class="hidden" style="margin: 8px 0; padding: 8px 11px; border-radius: 10px; font-size: 12px; font-weight: 600;"></div>
           <p id="neurons-source" class="muted small-text" style="margin: 0;"></p>
           <table id="usage-table" class="usage"><tbody id="usage-rows"></tbody></table>
         </div>
@@ -333,6 +334,31 @@
           </div>
           <div id="home-paused-chats-list" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
         </div>
+      </div>
+
+      <!-- Today's New Leads Summary & Live List on Home -->
+      <div class="card" id="home-today-leads-card" style="margin-top: 16px;">
+        <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
+          <div class="card-title-group">
+            <div class="card-icon-cap">🆕</div>
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <h2 style="margin: 0;">Today's New Leads List</h2>
+                <span id="home-today-leads-count" class="badge badge-confirmed" style="font-size: 11px;">0 New Today</span>
+              </div>
+              <p class="muted small-text" id="home-today-leads-sub" style="margin: 2px 0 0;">
+                All new WhatsApp &amp; CRM leads received today (Bangladesh Time · GMT+6).
+              </p>
+            </div>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="small ghost home-lead-range-btn active" data-range="today">🆕 Today</button>
+            <button type="button" class="small ghost home-lead-range-btn" data-range="yesterday">Yesterday</button>
+            <button type="button" class="small ghost home-lead-range-btn" data-range="last7">Last 7 Days</button>
+            <button type="button" id="home-open-leads-btn" class="small">📅 Open All Leads CRM →</button>
+          </div>
+        </div>
+        <div id="home-today-leads-list" class="rules-list" style="margin-top: 12px;"></div>
       </div>
 
       <!-- Today's AI Follow-Up & Task Schedule Preview on Home -->
@@ -422,7 +448,11 @@
 
       <!-- Stats bar -->
       <div class="grid stats-kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); margin-bottom: 16px;">
-        <div class="card kpi-card">
+        <div class="card kpi-card" id="kpi-card-today-leads" style="cursor: pointer; border-color: rgba(16, 185, 129, 0.45);" title="Click to filter Today's New Leads">
+          <div class="muted small-text">🆕 Today's New Leads</div>
+          <div class="big" id="stat-bookings-today" style="color: #34d399; font-size: 24px;">0</div>
+        </div>
+        <div class="card kpi-card" id="kpi-card-total-leads" style="cursor: pointer;" title="Click to show All Dates">
           <div class="muted small-text">Total Leads</div>
           <div class="big" id="stat-bookings-total" style="color: var(--rose-light); font-size: 24px;">0</div>
         </div>
@@ -563,10 +593,19 @@
 
         <!-- Filter & Search bar -->
         <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; align-items: center;">
-          <div style="flex: 1; min-width: 220px;">
+          <div style="flex: 1; min-width: 200px;">
             <input id="bookings-search" placeholder="🔍 Search client, email, phone, website, or video scope…" style="margin: 0;" />
           </div>
-          <div style="width: 210px;">
+          <div style="width: 190px;">
+            <select id="bookings-filter-date" style="margin: 0;">
+              <option value="all">📅 All Dates (All Time)</option>
+              <option value="today">🆕 Today's New Leads (BD)</option>
+              <option value="yesterday">⏮️ Yesterday's Leads</option>
+              <option value="last7">📆 Last 7 Days</option>
+              <option value="thisMonth">🗓️ This Month</option>
+            </select>
+          </div>
+          <div style="width: 200px;">
             <select id="bookings-filter-status" style="margin: 0;">
               <option value="all">All Lead Statuses</option>
               <option value="lead">🌱 New Lead (Active Follow-Up)</option>
@@ -1655,6 +1694,7 @@
         </div>
 
         <label class="switch switch-tile"><input type="checkbox" name="enabled" /> <span><b>Nyra Rose Master Switch</b> — Answers incoming WhatsApp messages</span></label>
+        <label class="switch switch-tile" style="margin-top: 8px;"><input type="checkbox" name="autoStopAtFreeLimit" /> <span><b>Daily 10,000 Free Neurons Auto-Stop Guard</b> — Automatically pauses AI when daily usage hits 10,000 free Neurons and resumes automatically next day (00:00 UTC / 6:00 AM BD)</span></label>
 
         <fieldset style="margin-top: 14px;">
           <legend>⏸️ Pause Instant AI Reply &amp; Paused Chats (Follow-Ups Stay Active)</legend>

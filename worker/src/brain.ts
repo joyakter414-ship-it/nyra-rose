@@ -1,4 +1,5 @@
 import type { AppEnv } from "./env";
+import { getDailyNeuronStatus } from "./analytics";
 import {
   addUsage,
   createBooking,
@@ -22,6 +23,7 @@ import {
 } from "./db";
 import { buildSystemPrompt } from "./persona";
 import { getProvider, type ChatMessage } from "./providers";
+import { NeuronQuotaExceededError } from "./providers/workers-ai";
 import { getSettings, type Settings } from "./settings";
 import { handleCommand } from "./modules/commands";
 
@@ -40,6 +42,28 @@ export interface IncomingMessage {
   /** Nyra Rose's number was @mentioned, or the message replies to her. */
   mentioned?: boolean;
   timestamp?: number;
+  /** True if delivered from offline reconnect backlog (>10m old) — capture lead in CRM, skip instant reply. */
+  backlogOnly?: boolean;
+  /** True if client sent media/voice without text caption — capture lead in CRM safely. */
+  mediaOnly?: boolean;
+}
+
+export function resolveWhatsAppJid(chatId?: string | null, phone?: string | null): string | null {
+  const rawChat = (chatId || "").trim();
+  const cleanPhone = (phone || "").replace(/\D/g, "");
+  const chatDigits = (rawChat.includes("@") ? rawChat.split("@")[0] : rawChat).replace(/\D/g, "");
+
+  if (rawChat.endsWith("@s.whatsapp.net")) return rawChat;
+  if (rawChat.endsWith("@lid")) {
+    // Only use @s.whatsapp.net if we have a resolved real phone number distinct from the LID id
+    if (cleanPhone.length >= 7 && cleanPhone !== chatDigits) {
+      return `${cleanPhone}@s.whatsapp.net`;
+    }
+    return rawChat;
+  }
+  if (cleanPhone.length >= 7) return `${cleanPhone}@s.whatsapp.net`;
+  if (chatDigits.length >= 7) return `${chatDigits}@s.whatsapp.net`;
+  return null;
 }
 
 export type Decision =
@@ -136,7 +160,7 @@ export async function handleIncoming(env: AppEnv, m: IncomingMessage): Promise<D
   const instantPaused = isInstantReplyPaused(s, m.chatId, m.senderPhone);
 
   // 1. Built-in command dispatcher (/help, /note, /todo, /status, /reset)
-  if (!instantPaused) {
+  if (!instantPaused && !m.backlogOnly && !m.mediaOnly) {
     const cmdResult = await handleCommand(env, m.chatId, m.text);
     if (cmdResult.handled && cmdResult.reply) {
       return { action: "reply", reply: cmdResult.reply, model: "system:command", neurons: 0 };
@@ -178,7 +202,7 @@ export async function handleIncoming(env: AppEnv, m: IncomingMessage): Promise<D
           followup_interval_hours: 2,
           last_client_reply_at: nowMs,
           source: "whatsapp",
-          notes: "New lead reached out via WhatsApp.",
+          notes: m.mediaOnly ? "New lead sent media/voice inquiry via WhatsApp." : "New lead reached out via WhatsApp.",
         });
         await syncBookingToTodo(env, newBooking, nowMs);
       } else if (!isAlreadyBooked) {
@@ -197,8 +221,17 @@ export async function handleIncoming(env: AppEnv, m: IncomingMessage): Promise<D
     }
   }
 
+  // If this came from a post-downtime reconnect backlog (>10m old), lead is captured — do not send stale auto-reply
+  if (m.backlogOnly) {
+    return { action: "ignore", reason: "backlog-lead-captured" };
+  }
+
+  // Check daily 10,000 Free Neuron quota before initiating automated WhatsApp replies
+  const quota = await getDailyNeuronStatus(env).catch(() => null);
+  const quotaPaused = Boolean(s.autoStopAtFreeLimit !== false && quota?.limitReached);
+
   // 3. First contact welcome sequence for new leads reaching out on WhatsApp
-  if (!m.isGroup && !instantPaused) {
+  if (!m.isGroup && !instantPaused && !quotaPaused) {
     const priorAssistant = await env.DB.prepare(
       "SELECT COUNT(*) AS cnt FROM messages WHERE chat_id = ? AND role = 'assistant'"
     )
@@ -1560,12 +1593,20 @@ Generate the natural, human follow-up message to send right now:`;
         temperature: 0.6,
       });
 
+      if (aiOut.neurons && aiOut.neurons > 0) {
+        await addUsage(env, aiOut.neurons).catch(() => {});
+      }
+
       const cleaned = (aiOut.text || "").trim().replace(/^["']|["']$/g, "").trim();
       if (cleaned.length >= 15) {
         return cleaned;
       }
     } catch (err) {
-      console.warn("AI smart follow-up generation failed, falling back to natural template:", err);
+      if (err instanceof NeuronQuotaExceededError) {
+        console.warn("Smart follow-up AI skipped: Daily 10,000 Free Neurons limit reached.");
+      } else {
+        console.warn("AI smart follow-up generation failed, falling back to natural template:", err);
+      }
     }
   }
 
@@ -1608,10 +1649,14 @@ export async function processDueFollowups(
   env: AppEnv,
 ): Promise<Array<{ jid: string; text: string; bookingId: string }>> {
   const now = Date.now();
-  const [dueList, dueAiTodos] = await Promise.all([
+  const [settings, quota, dueList, dueAiTodos] = await Promise.all([
+    getSettings(env),
+    getDailyNeuronStatus(env).catch(() => null),
     getDueFollowups(env, now).catch(() => []),
     getDueAiTodos(env, now).catch(() => []),
   ]);
+  const enforceQuota = settings.autoStopAtFreeLimit !== false;
+  let quotaPaused = Boolean(enforceQuota && quota?.limitReached);
   const outbound: Array<{ jid: string; text: string; bookingId: string }> = [];
 
   for (const b of dueList) {
@@ -1635,6 +1680,26 @@ export async function processDueFollowups(
       continue;
     }
 
+    const isZeroNeuronEssential =
+      b.followup_type === "call_reminder" ||
+      b.status === "booked" ||
+      b.status === "confirmed" ||
+      b.followup_type === "client_date" ||
+      Boolean(b.custom_followup_msg?.trim());
+
+    // Refresh real-time quota check before each AI-powered follow-up so we stop cleanly at 10,000
+    if (!isZeroNeuronEssential && enforceQuota) {
+      const liveQ = await getDailyNeuronStatus(env).catch(() => null);
+      if (liveQ?.limitReached) {
+        quotaPaused = true;
+      }
+      if (quotaPaused) {
+        // Daily 10,000 Free Limit reached: pause AI follow-ups without clearing next_followup_at
+        // so they automatically resume at 00:00 UTC (6:00 AM BD) when 10,000 fresh free Neurons arrive.
+        continue;
+      }
+    }
+
     const message = await generateSmartFollowupMessage(env, b, now);
     if (!message) {
       const cleared = await updateBooking(env, b.id, { next_followup_at: null });
@@ -1642,13 +1707,8 @@ export async function processDueFollowups(
       continue;
     }
 
-    // Determine target WhatsApp JID
-    const cleanPhone = (b.phone || (b.chat_id?.includes("@") ? b.chat_id.split("@")[0] : "")).replace(/[^0-9]/g, "");
-    const jid = b.chat_id?.endsWith("@s.whatsapp.net")
-      ? b.chat_id
-      : cleanPhone.length >= 7
-      ? `${cleanPhone}@s.whatsapp.net`
-      : null;
+    // Preserve @lid when no separate phone number is available; otherwise use @s.whatsapp.net
+    const jid = resolveWhatsAppJid(b.chat_id, b.phone);
 
     // Calculate next follow-up schedule after sending this one
     const currentCount = b.followup_count || 0;
@@ -1709,27 +1769,22 @@ export async function processDueFollowups(
 
     if (jid) {
       outbound.push({ jid, text: message, bookingId: b.id });
-      // Track inference credit/neurons for automated follow-up dispatch
-      const estimatedNeurons = Math.max(15, Math.round((message.length / 4) * 0.85));
-      await Promise.all([
-        insertMessage(env, {
-          id: `followup:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "auto:followup",
-          neurons: estimatedNeurons,
-          created_at: now,
-        }).catch(() => {}),
-        addUsage(env, estimatedNeurons).catch(() => {}),
-      ]);
+      await insertMessage(env, {
+        id: `followup:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "auto:followup",
+        neurons: 0,
+        created_at: now,
+      }).catch(() => {});
     }
   }
 
-  // Also dispatch standalone AI scheduled tasks created directly in the Task Bar
+  // Also dispatch standalone scheduled tasks with pre-written text (uses 0 Workers AI Neurons)
   for (const t of dueAiTodos) {
     const cleanPhone = (t.phone || "").replace(/[^0-9]/g, "");
     const msg = t.ai_message?.trim();
@@ -1737,9 +1792,8 @@ export async function processDueFollowups(
       await updateTodo(env, t.id, { completed: 1 });
       continue;
     }
-    const jid = `${cleanPhone}@s.whatsapp.net`;
+    const jid = resolveWhatsAppJid(t.chat_id, t.phone) || `${cleanPhone}@s.whatsapp.net`;
     outbound.push({ jid, text: msg, bookingId: t.id });
-    const estimatedTaskNeurons = Math.max(15, Math.round((msg.length / 4) * 0.85));
     await Promise.all([
       updateTodo(env, t.id, { completed: 1, sent_at: now }),
       insertMessage(env, {
@@ -1751,10 +1805,9 @@ export async function processDueFollowups(
         content: msg,
         source: "whatsapp",
         model: "auto:task",
-        neurons: estimatedTaskNeurons,
+        neurons: 0,
         created_at: now,
       }).catch(() => {}),
-      addUsage(env, estimatedTaskNeurons).catch(() => {}),
     ]);
   }
 
@@ -2198,6 +2251,21 @@ async function generateReply(
     { role: "user", content: c.userContent },
   ];
 
+  // Check daily 10,000 Free Neuron limit BEFORE calling Workers AI
+  const quota = await getDailyNeuronStatus(env).catch(() => null);
+  if (s.autoStopAtFreeLimit !== false && quota?.limitReached) {
+    if (c.source === "dashboard") {
+      return {
+        action: "reply",
+        reply:
+          "⏸️ Daily 10,000 Free Neurons limit reached for today — AI is automatically paused to avoid overage charges and will auto-resume tomorrow at 00:00 UTC (6:00 AM BD).",
+        model: "system:quota-paused",
+        neurons: 0,
+      };
+    }
+    return { action: "ignore", reason: "daily-10k-neuron-limit-reached (auto-resumes next UTC day)" };
+  }
+
   try {
     const out = await getProvider(s.provider).generate(env, {
       model: s.model,
@@ -2223,6 +2291,18 @@ async function generateReply(
     ]);
     return { action: "reply", reply: cleanedReply, model: out.model, neurons: out.neurons };
   } catch (err) {
+    if (err instanceof NeuronQuotaExceededError) {
+      if (c.source === "dashboard") {
+        return {
+          action: "reply",
+          reply:
+            "⏸️ Daily 10,000 Free Neurons limit reached for today — AI is automatically paused and will auto-resume tomorrow at 00:00 UTC (6:00 AM BD).",
+          model: "system:quota-paused",
+          neurons: 0,
+        };
+      }
+      return { action: "ignore", reason: "daily-10k-neuron-limit-reached (auto-resumes next UTC day)" };
+    }
     console.error("AI generation failed", { model: s.model, error: String(err) });
     return { action: "reply", reply: "Sorry about that, my connection had a quick hiccup. Could you send that once more?" };
   }

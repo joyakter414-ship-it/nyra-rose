@@ -595,6 +595,37 @@ async function deleteBudgetEntry(env, id) {
 // src/analytics.ts
 var CLIENT_ID = "54d11594-84e4-41aa-b438-e81b8fa78ee7";
 var FREE_NEURONS_PER_DAY = 1e4;
+var CF_TODAY_CACHE_KEY = "cf_neurons_today_cache";
+function getUtcDayResetMs(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+}
+async function getDailyNeuronStatus(env) {
+  const nowMs = Date.now();
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+  const resetsAtMs = getUtcDayResetMs(nowMs);
+  const [d1Row, cfCache] = await Promise.all([
+    env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?").bind(todayUtc).first().catch(() => null),
+    kvGet(env, CF_TODAY_CACHE_KEY).catch(() => null)
+  ]);
+  const d1Neurons = Number(d1Row?.neurons ?? 0);
+  const d1Requests = Number(d1Row?.requests ?? 0);
+  const cfFresh = cfCache && cfCache.day === todayUtc && nowMs - cfCache.at < 12e4;
+  const cfNeurons = cfFresh ? Number(cfCache.neurons ?? 0) : 0;
+  const cfRequests = cfFresh ? Number(cfCache.requests ?? 0) : 0;
+  const usedNeurons = Math.round(Math.max(d1Neurons, cfNeurons) * 10) / 10;
+  const requests = Math.max(d1Requests, cfRequests);
+  const remainingNeurons = Math.max(0, Math.round((FREE_NEURONS_PER_DAY - usedNeurons) * 10) / 10);
+  return {
+    todayUtc,
+    usedNeurons,
+    requests,
+    freePerDay: FREE_NEURONS_PER_DAY,
+    remainingNeurons,
+    limitReached: usedNeurons >= FREE_NEURONS_PER_DAY,
+    resetsAtMs
+  };
+}
 async function getCloudflareAccessToken(env) {
   if (!env.CF_REFRESH_TOKEN) return null;
   const cached = await kvGet(env, "cf_token_cache");
@@ -668,14 +699,29 @@ async function getLiveNeuronUsage(env) {
           neurons: Math.round((g.sum?.totalNeurons || 0) * 10) / 10,
           requests: g.count || 0
         }));
+        const cfTodayNeurons = Math.round((todayGroup?.sum?.totalNeurons || 0) * 10) / 10;
+        const cfTodayRequests = todayGroup?.count || 0;
+        await kvSet(env, CF_TODAY_CACHE_KEY, {
+          day: today,
+          neurons: cfTodayNeurons,
+          requests: cfTodayRequests,
+          at: Date.now()
+        }).catch(() => {
+        });
+        const d1Today = await env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?").bind(today).first().catch(() => null);
+        const effectiveTodayNeurons = Math.round(Math.max(cfTodayNeurons, Number(d1Today?.neurons ?? 0)) * 10) / 10;
+        const effectiveTodayRequests = Math.max(cfTodayRequests, Number(d1Today?.requests ?? 0));
         return {
           isLive: true,
           accountWide: true,
           freePerDay: FREE_NEURONS_PER_DAY,
+          limitReached: effectiveTodayNeurons >= FREE_NEURONS_PER_DAY,
+          remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - effectiveTodayNeurons) * 10) / 10),
+          resetsAtMs: getUtcDayResetMs(),
           today: {
             day: today,
-            neurons: Math.round((todayGroup?.sum?.totalNeurons || 0) * 10) / 10,
-            requests: todayGroup?.count || 0
+            neurons: effectiveTodayNeurons,
+            requests: effectiveTodayRequests
           },
           recent
         };
@@ -687,11 +733,15 @@ async function getLiveNeuronUsage(env) {
   const localUsage = await env.DB.prepare(
     "SELECT day, neurons, requests FROM usage ORDER BY day DESC LIMIT 7"
   ).all();
+  const todayRow = localUsage.results.find((u) => u.day === today) ?? { day: today, neurons: 0, requests: 0 };
   return {
     isLive: false,
     accountWide: false,
     freePerDay: FREE_NEURONS_PER_DAY,
-    today: localUsage.results.find((u) => u.day === today) ?? { day: today, neurons: 0, requests: 0 },
+    limitReached: todayRow.neurons >= FREE_NEURONS_PER_DAY,
+    remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - todayRow.neurons) * 10) / 10),
+    resetsAtMs: getUtcDayResetMs(),
+    today: todayRow,
     recent: localUsage.results
   };
 }
@@ -896,33 +946,10 @@ What style of videos are you looking to edit, and what target budget do you have
   return lines.join("\n");
 }
 
-// src/providers/workers-ai.ts
-var workersAi = {
-  id: "workers-ai",
-  async generate(env, opts) {
-    const run = env.AI.run.bind(env.AI);
-    const res = await run(opts.model, {
-      messages: opts.messages,
-      max_tokens: opts.maxTokens,
-      temperature: opts.temperature
-    });
-    const text = (res.response ?? res.choices?.[0]?.message?.content ?? res.choices?.[0]?.text ?? "").trim();
-    if (!text) throw new Error(`Empty response from ${opts.model}`);
-    return { text, provider: "workers-ai", model: opts.model, neurons: res.usage?.neurons };
-  }
-};
-
-// src/providers/index.ts
-var PROVIDERS = {
-  [workersAi.id]: workersAi
-};
-function getProvider(id) {
-  return PROVIDERS[id] ?? workersAi;
-}
-
 // src/settings.ts
 var DEFAULT_SETTINGS = {
   enabled: true,
+  autoStopAtFreeLimit: true,
   instantReplyPaused: false,
   pausedInstantChats: [],
   provider: "workers-ai",
@@ -964,6 +991,7 @@ function sanitize(s) {
   };
   return {
     enabled: Boolean(s.enabled),
+    autoStopAtFreeLimit: s.autoStopAtFreeLimit !== false,
     instantReplyPaused: Boolean(s.instantReplyPaused),
     pausedInstantChats: [
       ...new Set(
@@ -984,6 +1012,58 @@ function sanitize(s) {
     ownerName: String(s.ownerName ?? "").slice(0, 80),
     extraInstructions: String(s.extraInstructions ?? "").slice(0, 4e3)
   };
+}
+
+// src/providers/workers-ai.ts
+var NeuronQuotaExceededError = class extends Error {
+  usedNeurons;
+  freePerDay;
+  resetsAtMs;
+  constructor(usedNeurons, freePerDay, resetsAtMs) {
+    super(`Daily free neuron limit reached (${usedNeurons}/${freePerDay}). Resumes at next UTC day.`);
+    this.name = "NeuronQuotaExceededError";
+    this.usedNeurons = usedNeurons;
+    this.freePerDay = freePerDay;
+    this.resetsAtMs = resetsAtMs;
+  }
+};
+function estimateFallbackNeurons(opts, usage, outputText) {
+  if (typeof usage?.neurons === "number" && Number.isFinite(usage.neurons)) {
+    return Math.round(usage.neurons * 10) / 10;
+  }
+  const inputChars = opts.messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+  const promptTokens = usage?.prompt_tokens ?? Math.ceil(inputChars / 4);
+  const completionTokens = usage?.completion_tokens ?? Math.ceil(outputText.length / 4);
+  const isLarge = opts.model.includes("70b") || opts.model.includes("72b");
+  const factor = isLarge ? 0.08 : 0.035;
+  return Math.max(8, Math.round((promptTokens * 0.5 + completionTokens * 1.5) * factor));
+}
+var workersAi = {
+  id: "workers-ai",
+  async generate(env, opts) {
+    const [settings, quota] = await Promise.all([getSettings(env), getDailyNeuronStatus(env)]);
+    if (settings.autoStopAtFreeLimit !== false && quota.limitReached) {
+      throw new NeuronQuotaExceededError(quota.usedNeurons, quota.freePerDay, quota.resetsAtMs);
+    }
+    const run = env.AI.run.bind(env.AI);
+    const res = await run(opts.model, {
+      messages: opts.messages,
+      max_tokens: opts.maxTokens,
+      temperature: opts.temperature
+    });
+    const text = (res.response ?? res.choices?.[0]?.message?.content ?? res.choices?.[0]?.text ?? "").trim();
+    if (!text) throw new Error(`Empty response from ${opts.model}`);
+    const neurons = estimateFallbackNeurons(opts, res.usage, text);
+    return { text, provider: "workers-ai", model: opts.model, neurons };
+  }
+};
+
+// src/providers/index.ts
+var PROVIDERS = {
+  [workersAi.id]: workersAi
+};
+function getProvider(id) {
+  return PROVIDERS[id] ?? workersAi;
 }
 
 // src/modules/commands.ts
@@ -1100,6 +1180,21 @@ ${list}` };
 }
 
 // src/brain.ts
+function resolveWhatsAppJid(chatId, phone) {
+  const rawChat = (chatId || "").trim();
+  const cleanPhone = (phone || "").replace(/\D/g, "");
+  const chatDigits = (rawChat.includes("@") ? rawChat.split("@")[0] : rawChat).replace(/\D/g, "");
+  if (rawChat.endsWith("@s.whatsapp.net")) return rawChat;
+  if (rawChat.endsWith("@lid")) {
+    if (cleanPhone.length >= 7 && cleanPhone !== chatDigits) {
+      return `${cleanPhone}@s.whatsapp.net`;
+    }
+    return rawChat;
+  }
+  if (cleanPhone.length >= 7) return `${cleanPhone}@s.whatsapp.net`;
+  if (chatDigits.length >= 7) return `${chatDigits}@s.whatsapp.net`;
+  return null;
+}
 function extractFirstName(name) {
   if (!name) return null;
   const clean = name.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim();
@@ -1163,7 +1258,7 @@ async function handleIncoming(env, m) {
   const { muted } = await upsertChat(env, m.chatId, m.chatName ?? m.senderName ?? null, m.isGroup);
   if (muted) return { action: "ignore", reason: "chat muted" };
   const instantPaused = isInstantReplyPaused(s, m.chatId, m.senderPhone);
-  if (!instantPaused) {
+  if (!instantPaused && !m.backlogOnly && !m.mediaOnly) {
     const cmdResult = await handleCommand(env, m.chatId, m.text);
     if (cmdResult.handled && cmdResult.reply) {
       return { action: "reply", reply: cmdResult.reply, model: "system:command", neurons: 0 };
@@ -1201,7 +1296,7 @@ async function handleIncoming(env, m) {
           followup_interval_hours: 2,
           last_client_reply_at: nowMs,
           source: "whatsapp",
-          notes: "New lead reached out via WhatsApp."
+          notes: m.mediaOnly ? "New lead sent media/voice inquiry via WhatsApp." : "New lead reached out via WhatsApp."
         });
         await syncBookingToTodo(env, newBooking, nowMs);
       } else if (!isAlreadyBooked) {
@@ -1219,7 +1314,12 @@ async function handleIncoming(env, m) {
       console.warn("Failed ensuring lead booking in CRM:", err);
     }
   }
-  if (!m.isGroup && !instantPaused) {
+  if (m.backlogOnly) {
+    return { action: "ignore", reason: "backlog-lead-captured" };
+  }
+  const quota = await getDailyNeuronStatus(env).catch(() => null);
+  const quotaPaused = Boolean(s.autoStopAtFreeLimit !== false && quota?.limitReached);
+  if (!m.isGroup && !instantPaused && !quotaPaused) {
     const priorAssistant = await env.DB.prepare(
       "SELECT COUNT(*) AS cnt FROM messages WHERE chat_id = ? AND role = 'assistant'"
     ).bind(m.chatId).first();
@@ -2253,12 +2353,20 @@ Generate the natural, human follow-up message to send right now:`;
         maxTokens: 120,
         temperature: 0.6
       });
+      if (aiOut.neurons && aiOut.neurons > 0) {
+        await addUsage(env, aiOut.neurons).catch(() => {
+        });
+      }
       const cleaned = (aiOut.text || "").trim().replace(/^["']|["']$/g, "").trim();
       if (cleaned.length >= 15) {
         return cleaned;
       }
     } catch (err) {
-      console.warn("AI smart follow-up generation failed, falling back to natural template:", err);
+      if (err instanceof NeuronQuotaExceededError) {
+        console.warn("Smart follow-up AI skipped: Daily 10,000 Free Neurons limit reached.");
+      } else {
+        console.warn("AI smart follow-up generation failed, falling back to natural template:", err);
+      }
     }
   }
   return getNaturalFallbackFollowupText(b);
@@ -2282,10 +2390,14 @@ async function syncBookingToTodo(env, b, nowMs = Date.now()) {
 }
 async function processDueFollowups(env) {
   const now = Date.now();
-  const [dueList, dueAiTodos] = await Promise.all([
+  const [settings, quota, dueList, dueAiTodos] = await Promise.all([
+    getSettings(env),
+    getDailyNeuronStatus(env).catch(() => null),
     getDueFollowups(env, now).catch(() => []),
     getDueAiTodos(env, now).catch(() => [])
   ]);
+  const enforceQuota = settings.autoStopAtFreeLimit !== false;
+  let quotaPaused = Boolean(enforceQuota && quota?.limitReached);
   const outbound = [];
   for (const b of dueList) {
     const lastReplyMs = b.last_client_reply_at || b.created_at || now;
@@ -2300,14 +2412,23 @@ async function processDueFollowups(env) {
       await syncBookingToTodo(env, stopped, now);
       continue;
     }
+    const isZeroNeuronEssential = b.followup_type === "call_reminder" || b.status === "booked" || b.status === "confirmed" || b.followup_type === "client_date" || Boolean(b.custom_followup_msg?.trim());
+    if (!isZeroNeuronEssential && enforceQuota) {
+      const liveQ = await getDailyNeuronStatus(env).catch(() => null);
+      if (liveQ?.limitReached) {
+        quotaPaused = true;
+      }
+      if (quotaPaused) {
+        continue;
+      }
+    }
     const message = await generateSmartFollowupMessage(env, b, now);
     if (!message) {
       const cleared = await updateBooking(env, b.id, { next_followup_at: null });
       await syncBookingToTodo(env, cleared, now);
       continue;
     }
-    const cleanPhone = (b.phone || (b.chat_id?.includes("@") ? b.chat_id.split("@")[0] : "")).replace(/[^0-9]/g, "");
-    const jid = b.chat_id?.endsWith("@s.whatsapp.net") ? b.chat_id : cleanPhone.length >= 7 ? `${cleanPhone}@s.whatsapp.net` : null;
+    const jid = resolveWhatsAppJid(b.chat_id, b.phone);
     const currentCount = b.followup_count || 0;
     const nextCount = currentCount + 1;
     let nextFollowupAt = null;
@@ -2357,24 +2478,19 @@ async function processDueFollowups(env) {
     await syncBookingToTodo(env, updatedBooking, now);
     if (jid) {
       outbound.push({ jid, text: message, bookingId: b.id });
-      const estimatedNeurons = Math.max(15, Math.round(message.length / 4 * 0.85));
-      await Promise.all([
-        insertMessage(env, {
-          id: `followup:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "auto:followup",
-          neurons: estimatedNeurons,
-          created_at: now
-        }).catch(() => {
-        }),
-        addUsage(env, estimatedNeurons).catch(() => {
-        })
-      ]);
+      await insertMessage(env, {
+        id: `followup:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "auto:followup",
+        neurons: 0,
+        created_at: now
+      }).catch(() => {
+      });
     }
   }
   for (const t of dueAiTodos) {
@@ -2384,9 +2500,8 @@ async function processDueFollowups(env) {
       await updateTodo(env, t.id, { completed: 1 });
       continue;
     }
-    const jid = `${cleanPhone}@s.whatsapp.net`;
+    const jid = resolveWhatsAppJid(t.chat_id, t.phone) || `${cleanPhone}@s.whatsapp.net`;
     outbound.push({ jid, text: msg, bookingId: t.id });
-    const estimatedTaskNeurons = Math.max(15, Math.round(msg.length / 4 * 0.85));
     await Promise.all([
       updateTodo(env, t.id, { completed: 1, sent_at: now }),
       insertMessage(env, {
@@ -2398,11 +2513,9 @@ async function processDueFollowups(env) {
         content: msg,
         source: "whatsapp",
         model: "auto:task",
-        neurons: estimatedTaskNeurons,
+        neurons: 0,
         created_at: now
       }).catch(() => {
-      }),
-      addUsage(env, estimatedTaskNeurons).catch(() => {
       })
     ]);
   }
@@ -2705,6 +2818,18 @@ async function generateReply(env, s, rules, c) {
     })),
     { role: "user", content: c.userContent }
   ];
+  const quota = await getDailyNeuronStatus(env).catch(() => null);
+  if (s.autoStopAtFreeLimit !== false && quota?.limitReached) {
+    if (c.source === "dashboard") {
+      return {
+        action: "reply",
+        reply: "\u23F8\uFE0F Daily 10,000 Free Neurons limit reached for today \u2014 AI is automatically paused to avoid overage charges and will auto-resume tomorrow at 00:00 UTC (6:00 AM BD).",
+        model: "system:quota-paused",
+        neurons: 0
+      };
+    }
+    return { action: "ignore", reason: "daily-10k-neuron-limit-reached (auto-resumes next UTC day)" };
+  }
   try {
     const out = await getProvider(s.provider).generate(env, {
       model: s.model,
@@ -2730,6 +2855,17 @@ async function generateReply(env, s, rules, c) {
     ]);
     return { action: "reply", reply: cleanedReply, model: out.model, neurons: out.neurons };
   } catch (err) {
+    if (err instanceof NeuronQuotaExceededError) {
+      if (c.source === "dashboard") {
+        return {
+          action: "reply",
+          reply: "\u23F8\uFE0F Daily 10,000 Free Neurons limit reached for today \u2014 AI is automatically paused and will auto-resume tomorrow at 00:00 UTC (6:00 AM BD).",
+          model: "system:quota-paused",
+          neurons: 0
+        };
+      }
+      return { action: "ignore", reason: "daily-10k-neuron-limit-reached (auto-resumes next UTC day)" };
+    }
     console.error("AI generation failed", { model: s.model, error: String(err) });
     return { action: "reply", reply: "Sorry about that, my connection had a quick hiccup. Could you send that once more?" };
   }
@@ -2860,6 +2996,7 @@ async function dashboardRoutes(request, env, url) {
       if (role === "client") {
         const clientSettings = {
           enabled: settings.enabled,
+          autoStopAtFreeLimit: settings.autoStopAtFreeLimit,
           instantReplyPaused: settings.instantReplyPaused,
           pausedInstantChats: settings.pausedInstantChats,
           provider: "workers-ai",
@@ -2888,6 +3025,8 @@ async function dashboardRoutes(request, env, url) {
             isLive: false,
             accountWide: false,
             freePerDay: 0,
+            limitReached: Boolean(settings.autoStopAtFreeLimit !== false && usage.limitReached),
+            resetsAtMs: usage.resetsAtMs,
             today: {
               day: usage.today?.day || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
               neurons: 0,
@@ -3259,28 +3398,23 @@ async function dashboardRoutes(request, env, url) {
         return json({ error: "No message content to send." }, 400);
       }
       const now = Date.now();
-      const jid = `${cleanPhone}@s.whatsapp.net`;
+      const jid = resolveWhatsAppJid(t.chat_id, t.phone) || `${cleanPhone}@s.whatsapp.net`;
       const existingQueue = await kvGet(env, "gateway_outbound_queue") || [];
       existingQueue.push({ jid, text: message, bookingId: t.booking_id || t.id });
       await kvSet(env, "gateway_outbound_queue", existingQueue);
-      const estimatedNeurons = Math.max(15, Math.round(message.length / 4 * 0.85));
-      await Promise.all([
-        insertMessage(env, {
-          id: `task:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "task:manual_send",
-          neurons: estimatedNeurons,
-          created_at: now
-        }).catch(() => {
-        }),
-        addUsage(env, estimatedNeurons).catch(() => {
-        })
-      ]);
+      await insertMessage(env, {
+        id: `task:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "task:manual_send",
+        neurons: 0,
+        created_at: now
+      }).catch(() => {
+      });
       let updatedTodo = null;
       if (t.booking_id) {
         const b = await env.DB.prepare("SELECT * FROM bookings WHERE id = ?").bind(t.booking_id).first();
@@ -3553,31 +3687,26 @@ async function dashboardRoutes(request, env, url) {
       let updatedBooking = b;
       let queuedToGateway = false;
       if (body.sendViaGateway) {
-        const jid = b.chat_id?.endsWith("@s.whatsapp.net") ? b.chat_id : cleanPhone.length >= 7 ? `${cleanPhone}@s.whatsapp.net` : null;
+        const jid = resolveWhatsAppJid(b.chat_id, b.phone);
         if (!jid) {
           return json({ error: "No valid WhatsApp number on this lead to send directly." }, 400);
         }
         const existingQueue = await kvGet(env, "gateway_outbound_queue") || [];
         existingQueue.push({ jid, text: message, bookingId: b.id });
         await kvSet(env, "gateway_outbound_queue", existingQueue);
-        const estimatedNeurons = Math.max(15, Math.round(message.length / 4 * 0.85));
-        await Promise.all([
-          insertMessage(env, {
-            id: `followup:${crypto.randomUUID()}`,
-            chat_id: jid,
-            role: "assistant",
-            sender: null,
-            sender_name: "Nyra Rose",
-            content: message,
-            source: "whatsapp",
-            model: "crm:followup",
-            neurons: estimatedNeurons,
-            created_at: now
-          }).catch(() => {
-          }),
-          addUsage(env, estimatedNeurons).catch(() => {
-          })
-        ]);
+        await insertMessage(env, {
+          id: `followup:${crypto.randomUUID()}`,
+          chat_id: jid,
+          role: "assistant",
+          sender: null,
+          sender_name: "Nyra Rose",
+          content: message,
+          source: "whatsapp",
+          model: "crm:followup",
+          neurons: 0,
+          created_at: now
+        }).catch(() => {
+        });
         queuedToGateway = true;
       }
       if (body.markSent || body.sendViaGateway) {
@@ -3898,8 +4027,10 @@ async function dashboardRoutes(request, env, url) {
                  c.name AS chat_pushname
           FROM bookings b
           LEFT JOIN chats c ON b.chat_id = c.chat_id
-          WHERE (b.phone IS NOT NULL AND b.phone != '')
-             OR (b.chat_id IS NOT NULL AND b.chat_id LIKE '%@s.whatsapp.net')
+          WHERE (
+            (b.phone IS NOT NULL AND b.phone != '')
+            OR (b.chat_id IS NOT NULL AND (b.chat_id LIKE '%@s.whatsapp.net' OR b.chat_id LIKE '%@lid'))
+          )
         `;
         const conditions = [];
         const bindings = [];
@@ -3946,7 +4077,7 @@ async function dashboardRoutes(request, env, url) {
             firstName,
             phone: cleanPhone,
             digits,
-            jid: `${digits}@s.whatsapp.net`,
+            jid: resolveWhatsAppJid(typeof row.chat_id === "string" ? row.chat_id : null, cleanPhone) || `${digits}@s.whatsapp.net`,
             status: String(row.status || "lead"),
             requirements: String(row.requirements || ""),
             notes: String(row.notes || ""),
@@ -3961,7 +4092,7 @@ async function dashboardRoutes(request, env, url) {
           SELECT c.chat_id, c.name, c.last_at
           FROM chats c
           WHERE c.is_group = 0
-            AND c.chat_id LIKE '%@s.whatsapp.net'
+            AND (c.chat_id LIKE '%@s.whatsapp.net' OR c.chat_id LIKE '%@lid')
         `;
         const chatConditions = [];
         const chatBindings = [];
@@ -4003,7 +4134,7 @@ async function dashboardRoutes(request, env, url) {
             firstName,
             phone: cleanPhone,
             digits,
-            jid: `${digits}@s.whatsapp.net`,
+            jid: rawChat.includes("@") ? rawChat : `${digits}@s.whatsapp.net`,
             status: "lead",
             requirements: "Direct WhatsApp Contact",
             notes: "Direct 1-on-1 WhatsApp chat",
@@ -4017,38 +4148,33 @@ async function dashboardRoutes(request, env, url) {
     }
     case "POST /api/broadcast/dispatch-single": {
       const body = await request.json();
-      if (!body.phone || !body.text?.trim()) {
+      if (!body.phone && !body.jid || !body.text?.trim()) {
         return json({ error: "Phone number and message text are required." }, 400);
       }
-      const digits = body.phone.replace(/\D/g, "");
+      const digits = (body.phone || body.jid?.split("@")[0] || "").replace(/\D/g, "");
       if (digits.length < 7) {
         return json({ error: "Invalid phone number." }, 400);
       }
-      const jid = `${digits}@s.whatsapp.net`;
+      const jid = resolveWhatsAppJid(body.jid, body.phone) || `${digits}@s.whatsapp.net`;
       const message = body.text.trim();
       const now = Date.now();
       const existingQueue = await kvGet(env, "gateway_outbound_queue") || [];
       existingQueue.push({ jid, text: message, bookingId: body.leadId });
       await kvSet(env, "gateway_outbound_queue", existingQueue);
-      const estimatedNeurons = Math.max(10, Math.round(message.length / 4 * 0.8));
-      await Promise.all([
-        insertMessage(env, {
-          id: `broadcast:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "broadcast:direct",
-          neurons: estimatedNeurons,
-          created_at: now
-        }).catch(() => {
-        }),
-        addUsage(env, estimatedNeurons).catch(() => {
-        })
-      ]);
-      if (body.leadId) {
+      await insertMessage(env, {
+        id: `broadcast:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "broadcast:direct",
+        neurons: 0,
+        created_at: now
+      }).catch(() => {
+      });
+      if (body.leadId && !body.leadId.startsWith("chat_") && !body.leadId.startsWith("manual_")) {
         await env.DB.prepare(
           "UPDATE bookings SET last_followup_at = ?, followup_count = followup_count + 1 WHERE id = ?"
         ).bind(now, body.leadId).run().catch(() => {
@@ -4070,15 +4196,14 @@ async function dashboardRoutes(request, env, url) {
       const existingQueue = await kvGet(env, "gateway_outbound_queue") || [];
       let queuedCount = 0;
       for (const lead of body.leads) {
-        const digits = lead.phone.replace(/\D/g, "");
+        const digits = (lead.phone || lead.jid?.split("@")[0] || "").replace(/\D/g, "");
         if (digits.length < 7) continue;
-        const jid = `${digits}@s.whatsapp.net`;
+        const jid = resolveWhatsAppJid(lead.jid, lead.phone) || `${digits}@s.whatsapp.net`;
         const fullName = lead.name || "Friend";
         const firstName = lead.firstName || fullName.split(/\s+/)[0] || fullName;
         const deal = lead.requirements || "our video packages";
         let customized = template.replace(/\{first_name\}/gi, firstName).replace(/\{name\}/gi, fullName).replace(/\{deal\}/gi, deal).replace(/\{package\}/gi, deal);
         outboundItems.push({ jid, text: customized, bookingId: lead.id });
-        const estimatedNeurons = Math.max(10, Math.round(customized.length / 4 * 0.8));
         insertMessage(env, {
           id: `broadcast:${crypto.randomUUID()}`,
           chat_id: jid,
@@ -4088,11 +4213,11 @@ async function dashboardRoutes(request, env, url) {
           content: customized,
           source: "whatsapp",
           model: "broadcast:batch_campaign",
-          neurons: estimatedNeurons,
+          neurons: 0,
           created_at: now
         }).catch(() => {
         });
-        if (lead.id) {
+        if (lead.id && !lead.id.startsWith("chat_") && !lead.id.startsWith("manual_")) {
           env.DB.prepare(
             "UPDATE bookings SET last_followup_at = ?, followup_count = followup_count + 1 WHERE id = ?"
           ).bind(now, lead.id).run().catch(() => {

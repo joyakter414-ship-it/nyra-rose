@@ -5,12 +5,69 @@ export interface NeuronUsageReport {
   isLive: boolean;
   accountWide: boolean;
   freePerDay: number;
+  limitReached: boolean;
+  remainingNeurons: number;
+  resetsAtMs: number;
   today: { day: string; neurons: number; requests: number };
   recent: Array<{ day: string; neurons: number; requests: number }>;
 }
 
+export interface DailyNeuronStatus {
+  todayUtc: string;
+  usedNeurons: number;
+  requests: number;
+  freePerDay: number;
+  remainingNeurons: number;
+  limitReached: boolean;
+  resetsAtMs: number;
+}
+
 const CLIENT_ID = "54d11594-84e4-41aa-b438-e81b8fa78ee7";
-const FREE_NEURONS_PER_DAY = 10_000;
+export const FREE_NEURONS_PER_DAY = 10_000;
+const CF_TODAY_CACHE_KEY = "cf_neurons_today_cache";
+
+function getUtcDayResetMs(nowMs = Date.now()): number {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+}
+
+/**
+ * Fast check of today's UTC Neuron usage against the 10,000 free daily limit.
+ * Automatically resets at 00:00 UTC (6:00 AM BD) when a new UTC day starts.
+ */
+export async function getDailyNeuronStatus(env: AppEnv): Promise<DailyNeuronStatus> {
+  const nowMs = Date.now();
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+  const resetsAtMs = getUtcDayResetMs(nowMs);
+
+  const [d1Row, cfCache] = await Promise.all([
+    env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?")
+      .bind(todayUtc)
+      .first<{ neurons: number; requests: number }>()
+      .catch(() => null),
+    kvGet<{ day: string; neurons: number; requests: number; at: number }>(env, CF_TODAY_CACHE_KEY).catch(() => null),
+  ]);
+
+  const d1Neurons = Number(d1Row?.neurons ?? 0);
+  const d1Requests = Number(d1Row?.requests ?? 0);
+  const cfFresh = cfCache && cfCache.day === todayUtc && nowMs - cfCache.at < 120_000;
+  const cfNeurons = cfFresh ? Number(cfCache.neurons ?? 0) : 0;
+  const cfRequests = cfFresh ? Number(cfCache.requests ?? 0) : 0;
+
+  const usedNeurons = Math.round(Math.max(d1Neurons, cfNeurons) * 10) / 10;
+  const requests = Math.max(d1Requests, cfRequests);
+  const remainingNeurons = Math.max(0, Math.round((FREE_NEURONS_PER_DAY - usedNeurons) * 10) / 10);
+
+  return {
+    todayUtc,
+    usedNeurons,
+    requests,
+    freePerDay: FREE_NEURONS_PER_DAY,
+    remainingNeurons,
+    limitReached: usedNeurons >= FREE_NEURONS_PER_DAY,
+    resetsAtMs,
+  };
+}
 
 interface CachedToken {
   accessToken: string;
@@ -123,14 +180,33 @@ export async function getLiveNeuronUsage(env: AppEnv): Promise<NeuronUsageReport
           requests: g.count || 0,
         }));
 
+        const cfTodayNeurons = Math.round((todayGroup?.sum?.totalNeurons || 0) * 10) / 10;
+        const cfTodayRequests = todayGroup?.count || 0;
+        await kvSet(env, CF_TODAY_CACHE_KEY, {
+          day: today,
+          neurons: cfTodayNeurons,
+          requests: cfTodayRequests,
+          at: Date.now(),
+        }).catch(() => {});
+
+        const d1Today = await env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?")
+          .bind(today)
+          .first<{ neurons: number; requests: number }>()
+          .catch(() => null);
+        const effectiveTodayNeurons = Math.round(Math.max(cfTodayNeurons, Number(d1Today?.neurons ?? 0)) * 10) / 10;
+        const effectiveTodayRequests = Math.max(cfTodayRequests, Number(d1Today?.requests ?? 0));
+
         return {
           isLive: true,
           accountWide: true,
           freePerDay: FREE_NEURONS_PER_DAY,
+          limitReached: effectiveTodayNeurons >= FREE_NEURONS_PER_DAY,
+          remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - effectiveTodayNeurons) * 10) / 10),
+          resetsAtMs: getUtcDayResetMs(),
           today: {
             day: today,
-            neurons: Math.round((todayGroup?.sum?.totalNeurons || 0) * 10) / 10,
-            requests: todayGroup?.count || 0,
+            neurons: effectiveTodayNeurons,
+            requests: effectiveTodayRequests,
           },
           recent,
         };
@@ -145,11 +221,15 @@ export async function getLiveNeuronUsage(env: AppEnv): Promise<NeuronUsageReport
     "SELECT day, neurons, requests FROM usage ORDER BY day DESC LIMIT 7"
   ).all<{ day: string; neurons: number; requests: number }>();
 
+  const todayRow = localUsage.results.find((u) => u.day === today) ?? { day: today, neurons: 0, requests: 0 };
   return {
     isLive: false,
     accountWide: false,
     freePerDay: FREE_NEURONS_PER_DAY,
-    today: localUsage.results.find((u) => u.day === today) ?? { day: today, neurons: 0, requests: 0 },
+    limitReached: todayRow.neurons >= FREE_NEURONS_PER_DAY,
+    remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - todayRow.neurons) * 10) / 10),
+    resetsAtMs: getUtcDayResetMs(),
+    today: todayRow,
     recent: localUsage.results,
   };
 }

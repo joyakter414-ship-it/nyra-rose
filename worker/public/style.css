@@ -1809,7 +1809,8 @@ code {
   background: rgba(255, 255, 255, 0.04) !important;
   transform: none !important;
 }
-.todo-filter-btn.active {
+.todo-filter-btn.active,
+.home-lead-range-btn.active {
   background: linear-gradient(135deg, var(--rose), var(--rose-dark)) !important;
   border-color: rgba(255, 255, 255, 0.2) !important;
   color: #fff !important;

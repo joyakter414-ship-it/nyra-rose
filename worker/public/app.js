@@ -72,8 +72,9 @@ async function enterApp() {
       refreshOverview().catch(() => {});
       if (tick % 2 === 0) {
         loadTodos().catch(() => {});
-      } else if (typeof renderHomeTodayTasks === "function") {
-        renderHomeTodayTasks();
+      } else {
+        if (typeof renderHomeTodayTasks === "function") renderHomeTodayTasks();
+        if (typeof renderHomeTodayLeads === "function") renderHomeTodayLeads();
       }
     } else if (!$("#tab-todos").classList.contains("hidden")) {
       const activeTag = document.activeElement?.tagName;
@@ -218,6 +219,16 @@ async function refreshOverview() {
   const usageTable = $("#usage-table");
   const source = $("#neurons-source");
   const reqCaption = $("#requests-caption");
+  const quotaAlert = $("#neurons-quota-alert");
+  const autoStopOn = settings.autoStopAtFreeLimit !== false;
+  const resetMs = usage?.resetsAtMs || null;
+  let resetInStr = "next UTC day (6:00 AM BD)";
+  if (resetMs && resetMs > Date.now()) {
+    const remMins = Math.max(1, Math.round((resetMs - Date.now()) / 60000));
+    const rh = Math.floor(remMins / 60);
+    const rm = remMins % 60;
+    resetInStr = `in ${rh}h ${rm}m (6:00 AM BD)`;
+  }
 
   if (isClient) {
     if (neuronsTitle) neuronsTitle.textContent = "AI Activity Today";
@@ -229,7 +240,20 @@ async function refreshOverview() {
     const reqCount = fmtNum(usage?.today?.requests ?? 0);
     $("#neurons-today").textContent = reqCount;
     if (reqCaption) {
-      reqCaption.innerHTML = `<span id="requests-today">${reqCount}</span> AI replies generated today · Always active 🌹`;
+      reqCaption.innerHTML = usage?.limitReached
+        ? `<span id="requests-today">${reqCount}</span> AI replies generated today · ⏸️ Auto-Paused until ${resetInStr}`
+        : `<span id="requests-today">${reqCount}</span> AI replies generated today · Always active 🌹`;
+    }
+    if (quotaAlert) {
+      if (usage?.limitReached) {
+        quotaAlert.classList.remove("hidden");
+        quotaAlert.style.background = "rgba(239, 68, 68, 0.14)";
+        quotaAlert.style.border = "1px solid rgba(239, 68, 68, 0.4)";
+        quotaAlert.style.color = "#fca5a5";
+        quotaAlert.textContent = `⏸️ Daily AI Capacity Reached — Auto-paused until ${resetInStr}. Lead capture & 30m call reminders stay ON.`;
+      } else {
+        quotaAlert.classList.add("hidden");
+      }
     }
     if (source) {
       source.textContent = "Powered by Nyra Rose Brain";
@@ -243,31 +267,64 @@ async function refreshOverview() {
 
     const todayUsed = usage?.today?.neurons ?? 0;
     const free = usage?.freePerDay ?? 10000;
+    const limitReached = Boolean(autoStopOn && (usage?.limitReached || todayUsed >= free));
+    const pct = Math.min(100, (todayUsed / free) * 100);
     $("#neurons-today").textContent = fmtNum(todayUsed);
     $("#neurons-free").textContent = fmtNum(free);
-    $("#neurons-bar").style.width = `${Math.min(100, (todayUsed / free) * 100)}%`;
+    const barEl = $("#neurons-bar");
+    if (barEl) {
+      barEl.style.width = `${pct}%`;
+      barEl.style.background = limitReached
+        ? "linear-gradient(90deg, #ef4444, #f97316)"
+        : pct >= 85
+        ? "linear-gradient(90deg, #f59e0b, #fb7185)"
+        : "";
+    }
     const reqCount = fmtNum(usage?.today?.requests ?? 0);
     if (reqCaption) {
-      reqCaption.innerHTML = `<span id="requests-today">${reqCount}</span> inferences today · resets 00:00 UTC (6:00 AM Dhaka)`;
+      reqCaption.innerHTML = `<span id="requests-today">${reqCount}</span> inferences today · resets 00:00 UTC (${resetInStr})`;
+    }
+
+    if (quotaAlert) {
+      if (limitReached) {
+        quotaAlert.classList.remove("hidden");
+        quotaAlert.style.background = "rgba(239, 68, 68, 0.14)";
+        quotaAlert.style.border = "1px solid rgba(239, 68, 68, 0.45)";
+        quotaAlert.style.color = "#fca5a5";
+        quotaAlert.textContent = `🛑 Daily 10,000 Free Limit Hit — AI is OFF to block paid overages. Auto-resumes ${resetInStr} with fresh 10,000 free Neurons.`;
+      } else if (autoStopOn) {
+        quotaAlert.classList.remove("hidden");
+        quotaAlert.style.background = "rgba(16, 185, 129, 0.10)";
+        quotaAlert.style.border = "1px solid rgba(16, 185, 129, 0.35)";
+        quotaAlert.style.color = "#6ee7b7";
+        quotaAlert.textContent = `🛡️ Auto-Stop @ 10,000 ON — ${fmtNum(Math.max(0, free - todayUsed))} free Neurons remaining today (resets next day 00:00 UTC / 6:00 AM BD).`;
+      } else {
+        quotaAlert.classList.add("hidden");
+      }
     }
 
     if (neuronsBadge) {
-      if (usage?.isLive) {
+      if (limitReached) {
+        neuronsBadge.textContent = "🛑 Paused @ 10k";
+        neuronsBadge.style.background = "rgba(239, 68, 68, 0.18)";
+        neuronsBadge.style.color = "#fca5a5";
+        neuronsBadge.style.border = "1px solid #ef4444";
+      } else if (usage?.isLive) {
         neuronsBadge.textContent = "🟢 Live Cloudflare";
         neuronsBadge.style.background = "#10b98122";
         neuronsBadge.style.color = "#34d399";
         neuronsBadge.style.border = "1px solid #059669";
       } else {
-        neuronsBadge.textContent = "Local D1";
-        neuronsBadge.style.background = "var(--panel-2)";
-        neuronsBadge.style.color = "var(--muted)";
-        neuronsBadge.style.border = "1px solid var(--line)";
+        neuronsBadge.textContent = autoStopOn ? "🛡️ Guarded 10k" : "Local D1";
+        neuronsBadge.style.background = "rgba(16, 185, 129, 0.14)";
+        neuronsBadge.style.color = "#6ee7b7";
+        neuronsBadge.style.border = "1px solid rgba(16, 185, 129, 0.4)";
       }
     }
     if (source) {
       source.textContent = usage?.accountWide
         ? "⚡ Live account total (Shared across Lady Jane, Nyra Rose & all Workers AI)"
-        : "Local estimate from Nyra Rose";
+        : "Auto-resets to 10,000 free Neurons daily at 00:00 UTC (6:00 AM BD)";
     }
 
     const rows = $("#usage-rows");
@@ -1391,16 +1448,19 @@ async function loadTodos() {
   todos = res.todos || [];
   if (Array.isArray(res.bookings)) {
     todoBookingsCache = res.bookings;
-    if (bookings.length > 0) {
+    if (bookings.length === 0 || (bookingStatusFilter === "all" && bookingFollowupFilter === "all")) {
       bookings = res.bookings;
       updateBookingStats();
-      renderBookings();
+      if (!$("#tab-bookings")?.classList.contains("hidden")) {
+        renderBookings();
+      }
     }
   }
   populateTodoClientSelect();
   updateTodoStats();
   renderTodos();
   renderHomeTodayTasks();
+  if (typeof renderHomeTodayLeads === "function") renderHomeTodayLeads();
 }
 
 function populateTodoClientSelect() {
@@ -1654,6 +1714,161 @@ function renderHomeTodayTasks() {
 
 $("#home-open-tasks-btn")?.addEventListener("click", () => {
   document.querySelector('.tab[data-tab="todos"]')?.click();
+});
+
+let homeLeadRange = "today";
+
+function getBdtDayIndex(ms) {
+  if (!ms || !Number.isFinite(ms)) return -1;
+  return Math.floor((ms + 6 * 3600000) / 86400000);
+}
+
+function getBdtMonthKey(ms) {
+  const d = new Date(ms + 6 * 3600000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function renderHomeTodayLeads() {
+  const container = $("#home-today-leads-list");
+  if (!container) return;
+
+  const list = todoBookingsCache.length > 0 ? todoBookingsCache : bookings;
+  const now = Date.now();
+  const todayIdx = getBdtDayIndex(now);
+
+  const todayLeads = list.filter((b) => getBdtDayIndex(b.created_at) === todayIdx);
+  const yesterdayLeads = list.filter((b) => getBdtDayIndex(b.created_at) === todayIdx - 1);
+  const last7Leads = list.filter((b) => {
+    const idx = getBdtDayIndex(b.created_at);
+    return idx >= todayIdx - 6 && idx <= todayIdx;
+  });
+
+  const badgeEl = $("#home-today-leads-count");
+  if (badgeEl) {
+    badgeEl.textContent = `${todayLeads.length} New Today · ${yesterdayLeads.length} Yesterday`;
+  }
+  const subEl = $("#home-today-leads-sub");
+  if (subEl) {
+    if (homeLeadRange === "today") {
+      subEl.textContent = `Showing ${todayLeads.length} new lead${todayLeads.length === 1 ? "" : "s"} received today (BD Time · GMT+6). Yesterday: ${yesterdayLeads.length} new leads.`;
+    } else if (homeLeadRange === "yesterday") {
+      subEl.textContent = `Showing ${yesterdayLeads.length} new lead${yesterdayLeads.length === 1 ? "" : "s"} received yesterday (BD Time · GMT+6). Today: ${todayLeads.length}.`;
+    } else {
+      subEl.textContent = `Showing ${last7Leads.length} new leads received in the last 7 days (Today: ${todayLeads.length} · Yesterday: ${yesterdayLeads.length}).`;
+    }
+  }
+
+  const activeSet =
+    homeLeadRange === "yesterday" ? yesterdayLeads : homeLeadRange === "last7" ? last7Leads : todayLeads;
+  const sorted = [...activeSet].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+
+  if (sorted.length === 0) {
+    const box = el("div", "empty-state-box");
+    const msg = el(
+      "div",
+      null,
+      homeLeadRange === "today"
+        ? `No new leads have entered yet today (BD Time). Yesterday had ${yesterdayLeads.length} new leads.`
+        : `No new leads found for this period.`,
+    );
+    box.appendChild(msg);
+    if (homeLeadRange === "today" && yesterdayLeads.length > 0) {
+      const switchBtn = el("button", "small ghost", `📅 View Yesterday's ${yesterdayLeads.length} Leads`);
+      switchBtn.type = "button";
+      switchBtn.style.marginTop = "10px";
+      switchBtn.addEventListener("click", () => {
+        homeLeadRange = "yesterday";
+        document.querySelectorAll(".home-lead-range-btn").forEach((b) =>
+          b.classList.toggle("active", b.dataset.range === "yesterday"),
+        );
+        renderHomeTodayLeads();
+      });
+      box.appendChild(switchBtn);
+    }
+    container.replaceChildren(box);
+    return;
+  }
+
+  container.replaceChildren(
+    ...sorted.slice(0, 25).map((b) => {
+      const clockParts = splitClockParts(b.created_at, "");
+      const tzInfo = resolveRecordTimezoneInfo(b);
+      const cleanPhone = (b.phone || (b.chat_id?.includes("@") ? b.chat_id.split("@")[0] : "")).replace(/[^\d]/g, "");
+
+      const row = el("div", "todo-home-row");
+      row.style.setProperty("--task-accent", "#10b981");
+
+      const timeCol = el("div", "todo-home-time");
+      timeCol.append(
+        el("div", "todo-home-clock", clockParts.time),
+        el("div", "todo-home-sub", clockParts.day),
+      );
+      if (tzInfo && tzInfo.isForeign) {
+        const tzSub = el("div", "todo-home-sub", `${tzInfo.flag} ${tzInfo.code}`);
+        tzSub.style.color = "#38bdf8";
+        timeCol.append(tzSub);
+      }
+
+      const bodyCol = el("div", "todo-home-body");
+      const titleLine = el("div", "todo-home-title");
+      const chip = el("span", "task-client-chip");
+      chip.append(
+        el("span", "task-client-mini-avatar", getMonogram(b.client_name || "Lead")),
+        el("span", null, b.client_name || "New Lead"),
+      );
+      titleLine.append(
+        chip,
+        el("span", `badge badge-${b.status || "lead"}`, STATUS_LABELS[b.status] || b.status || "New Lead"),
+      );
+      if (cleanPhone) {
+        const waLink = document.createElement("a");
+        waLink.className = "badge badge-confirmed";
+        waLink.style.textDecoration = "none";
+        waLink.href = `https://wa.me/${cleanPhone}`;
+        waLink.target = "_blank";
+        waLink.rel = "noopener noreferrer";
+        waLink.textContent = `💬 +${cleanPhone}`;
+        titleLine.appendChild(waLink);
+      }
+      bodyCol.appendChild(titleLine);
+
+      const metaSub = el(
+        "div",
+        "todo-home-msg",
+        `${b.requirements ? `${b.requirements} · ` : ""}${b.notes || "Reached out on WhatsApp"}`,
+      );
+      bodyCol.appendChild(metaSub);
+
+      const rightCol = el("div", "task-quick-slots-group");
+      const crmBtn = el("button", "ghost small task-slot-pill", "Open in CRM →");
+      crmBtn.type = "button";
+      crmBtn.addEventListener("click", () => {
+        bookingDateFilter = homeLeadRange;
+        const dateSel = $("#bookings-filter-date");
+        if (dateSel) dateSel.value = bookingDateFilter;
+        document.querySelector('.tab[data-tab="bookings"]')?.click();
+      });
+      rightCol.appendChild(crmBtn);
+
+      row.append(timeCol, bodyCol, rightCol);
+      return row;
+    }),
+  );
+}
+
+document.querySelectorAll(".home-lead-range-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    homeLeadRange = btn.dataset.range || "today";
+    document.querySelectorAll(".home-lead-range-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderHomeTodayLeads();
+  });
+});
+
+$("#home-open-leads-btn")?.addEventListener("click", () => {
+  bookingDateFilter = homeLeadRange === "today" || homeLeadRange === "yesterday" || homeLeadRange === "last7" ? homeLeadRange : "all";
+  const dateSel = $("#bookings-filter-date");
+  if (dateSel) dateSel.value = bookingDateFilter;
+  document.querySelector('.tab[data-tab="bookings"]')?.click();
 });
 
 function getFilteredTodos() {
@@ -2520,6 +2735,7 @@ $("#send-todo-now-btn")?.addEventListener("click", async () => {
 // ─── Booked Calls CRM ────────────────────────────────────────────────────────
 
 let bookings = [];
+let bookingDateFilter = "all";
 let bookingStatusFilter = "all";
 let bookingFollowupFilter = "all";
 let bookingSearch = "";
@@ -2534,10 +2750,13 @@ async function loadBookings() {
   bookings = res.bookings || [];
   updateBookingStats();
   renderBookings();
+  if (typeof renderHomeTodayLeads === "function") renderHomeTodayLeads();
 }
 
 function updateBookingStats() {
+  const now = Date.now();
   const total = bookings.length;
+  const todayLeads = bookings.filter((b) => isSameBdtDay(b.created_at, now)).length;
   const activeLeads = bookings.filter(
     (b) =>
       b.status === "lead" ||
@@ -2550,6 +2769,7 @@ function updateBookingStats() {
   const fakeLeads = bookings.filter((b) => b.status === "fake_lead").length;
   const notInterested = bookings.filter((b) => b.status === "not_interested" || b.followup_type === "rejected").length;
 
+  const todayEl = $("#stat-bookings-today");
   const totalEl = $("#stat-bookings-total");
   const leadsEl = $("#stat-bookings-leads");
   const bookedEl = $("#stat-bookings-booked");
@@ -2559,6 +2779,7 @@ function updateBookingStats() {
   const fakeEl = $("#stat-bookings-fake");
   const notInterestedEl = $("#stat-bookings-not-interested");
 
+  if (todayEl) todayEl.textContent = todayLeads;
   if (totalEl) totalEl.textContent = total;
   if (leadsEl) leadsEl.textContent = activeLeads;
   if (bookedEl) bookedEl.textContent = booked;
@@ -2701,6 +2922,20 @@ function renderBookings() {
   const container = $("#bookings-list");
   if (!container) return;
   let filtered = bookings;
+  const now = Date.now();
+  const todayIdx = getBdtDayIndex(now);
+  const currentMonth = getBdtMonthKey(now);
+
+  if (bookingDateFilter && bookingDateFilter !== "all") {
+    filtered = filtered.filter((b) => {
+      const idx = getBdtDayIndex(b.created_at);
+      if (bookingDateFilter === "today") return idx === todayIdx;
+      if (bookingDateFilter === "yesterday") return idx === todayIdx - 1;
+      if (bookingDateFilter === "last7") return idx >= todayIdx - 6 && idx <= todayIdx;
+      if (bookingDateFilter === "thisMonth") return b.created_at && getBdtMonthKey(b.created_at) === currentMonth;
+      return true;
+    });
+  }
 
   if (bookingSearch.trim()) {
     const q = bookingSearch.toLowerCase().trim();
@@ -2749,9 +2984,15 @@ function renderBookings() {
       const clientDigits = cleanPhoneDigits(b.phone || b.chat_id);
       const isClientChatPaused = isChatInstantPaused(clientDigits);
       const isGlobalInstantPaused = Boolean(overview?.settings?.instantReplyPaused);
+      const isEnteredToday = isSameBdtDay(b.created_at, now);
+      const enteredParts = splitClockParts(b.created_at, "");
+      const enteredBadgeText = isEnteredToday ? `🆕 Today · ${enteredParts.time} BD` : `📅 ${enteredParts.day}`;
+      const enteredBadge = el("span", `badge ${isEnteredToday ? "badge-confirmed" : "badge-source"}`, enteredBadgeText);
+
       clientTitle.append(
         el("span", "lead-avatar", getMonogram(b.client_name || "Lead")),
         el("span", null, b.client_name || "Lead Client"),
+        enteredBadge,
         el("span", `badge badge-${b.status || "booked"}`, STATUS_LABELS[b.status] || b.status),
         el("span", `badge badge-${fType}`, FOLLOWUP_LABELS[fType] || fType),
         el("span", "badge badge-timer", formatNextFollowupTimer(b)),
@@ -3575,8 +3816,8 @@ document.querySelectorAll(".export-preset-btn").forEach((btn) => {
     btn.classList.add("active");
     const preset = btn.dataset.preset;
     const now = new Date();
-    const toYmd = (d) => d.toISOString().slice(0, 10);
-    const todayStr = toYmd(now);
+    const toBdtYmd = (d) => new Date(d.getTime() + 6 * 3600000).toISOString().slice(0, 10);
+    const todayStr = toBdtYmd(now);
 
     if (preset === "all") {
       if (exportFromDate) exportFromDate.value = "";
@@ -3586,15 +3827,16 @@ document.querySelectorAll(".export-preset-btn").forEach((btn) => {
       if (exportToDate) exportToDate.value = todayStr;
     } else if (preset === "last7") {
       const past7 = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
-      if (exportFromDate) exportFromDate.value = toYmd(past7);
+      if (exportFromDate) exportFromDate.value = toBdtYmd(past7);
       if (exportToDate) exportToDate.value = todayStr;
     } else if (preset === "last30") {
       const past30 = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-      if (exportFromDate) exportFromDate.value = toYmd(past30);
+      if (exportFromDate) exportFromDate.value = toBdtYmd(past30);
       if (exportToDate) exportToDate.value = todayStr;
     } else if (preset === "thisMonth") {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      if (exportFromDate) exportFromDate.value = toYmd(firstDay);
+      const bdtNow = new Date(now.getTime() + 6 * 3600000);
+      const firstDay = new Date(Date.UTC(bdtNow.getUTCFullYear(), bdtNow.getUTCMonth(), 1) - 6 * 3600000);
+      if (exportFromDate) exportFromDate.value = toBdtYmd(firstDay);
       if (exportToDate) exportToDate.value = todayStr;
     }
   });
@@ -3683,6 +3925,25 @@ $("#confirm-export-csv-btn")?.addEventListener("click", async () => {
 
 $("#bookings-search")?.addEventListener("input", (e) => {
   bookingSearch = e.target.value;
+  renderBookings();
+});
+
+$("#bookings-filter-date")?.addEventListener("change", (e) => {
+  bookingDateFilter = e.target.value;
+  renderBookings();
+});
+
+$("#kpi-card-today-leads")?.addEventListener("click", () => {
+  bookingDateFilter = bookingDateFilter === "today" ? "all" : "today";
+  const dateSel = $("#bookings-filter-date");
+  if (dateSel) dateSel.value = bookingDateFilter;
+  renderBookings();
+});
+
+$("#kpi-card-total-leads")?.addEventListener("click", () => {
+  bookingDateFilter = "all";
+  const dateSel = $("#bookings-filter-date");
+  if (dateSel) dateSel.value = "all";
   renderBookings();
 });
 
@@ -3790,6 +4051,7 @@ async function fillSettings() {
   }
 
   f.enabled.checked = Boolean(s.enabled);
+  if (f.autoStopAtFreeLimit) f.autoStopAtFreeLimit.checked = s.autoStopAtFreeLimit !== false;
   if (f.instantReplyPaused) f.instantReplyPaused.checked = Boolean(s.instantReplyPaused);
   if (f.pausedInstantChats) f.pausedInstantChats.value = (s.pausedInstantChats || []).join("\n");
   f.ownerName.value = s.ownerName || "";
@@ -3869,6 +4131,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     const newPass = $("#mgmt-password-input")?.value?.trim();
     const payload = {
       enabled: f.enabled.checked,
+      autoStopAtFreeLimit: f.autoStopAtFreeLimit ? f.autoStopAtFreeLimit.checked : true,
       instantReplyPaused: f.instantReplyPaused ? f.instantReplyPaused.checked : Boolean(overview?.settings?.instantReplyPaused),
       pausedInstantChats: f.pausedInstantChats
         ? f.pausedInstantChats.value
@@ -4028,9 +4291,14 @@ function updateStudioPulse() {
   const activeLeadsCount = allLeads.filter(
     (b) => !["completed", "cancelled", "not_interested", "fake_lead"].includes(b.status),
   ).length;
+  const todayNewCount = allLeads.filter((b) => isSameBdtDay(b.created_at, now)).length;
   const heroLeads = $("#hero-metric-leads");
   if (heroLeads) {
     heroLeads.textContent = String(allLeads.length || 0);
+  }
+  const heroLeadsSub = $("#hero-metric-leads-sub");
+  if (heroLeadsSub) {
+    heroLeadsSub.textContent = `🆕 ${todayNewCount} new today · CRM leads & calls`;
   }
   const navBookingsBadge = $("#nav-badge-bookings");
   if (navBookingsBadge) {
@@ -5226,8 +5494,8 @@ document.querySelectorAll(".broadcast-preset-btn").forEach((btn) => {
 
     const preset = btn.dataset.preset;
     const now = new Date();
-    const toYmd = (d) => d.toISOString().slice(0, 10);
-    const todayStr = toYmd(now);
+    const toBdtYmd = (d) => new Date(d.getTime() + 6 * 3600000).toISOString().slice(0, 10);
+    const todayStr = toBdtYmd(now);
 
     const fromInput = $("#broadcast-from-date");
     const toInput = $("#broadcast-to-date");
@@ -5240,23 +5508,24 @@ document.querySelectorAll(".broadcast-preset-btn").forEach((btn) => {
       if (toInput) toInput.value = todayStr;
     } else if (preset === "yesterday") {
       const yest = new Date(now.getTime() - 24 * 3600 * 1000);
-      if (fromInput) fromInput.value = toYmd(yest);
-      if (toInput) toInput.value = toYmd(yest);
+      if (fromInput) fromInput.value = toBdtYmd(yest);
+      if (toInput) toInput.value = toBdtYmd(yest);
     } else if (preset === "last7") {
       const past7 = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
-      if (fromInput) fromInput.value = toYmd(past7);
+      if (fromInput) fromInput.value = toBdtYmd(past7);
       if (toInput) toInput.value = todayStr;
     } else if (preset === "last14") {
       const past14 = new Date(now.getTime() - 14 * 24 * 3600 * 1000);
-      if (fromInput) fromInput.value = toYmd(past14);
+      if (fromInput) fromInput.value = toBdtYmd(past14);
       if (toInput) toInput.value = todayStr;
     } else if (preset === "last30") {
       const past30 = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-      if (fromInput) fromInput.value = toYmd(past30);
+      if (fromInput) fromInput.value = toBdtYmd(past30);
       if (toInput) toInput.value = todayStr;
     } else if (preset === "thisMonth") {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      if (fromInput) fromInput.value = toYmd(firstDay);
+      const bdtNow = new Date(now.getTime() + 6 * 3600000);
+      const firstDay = new Date(Date.UTC(bdtNow.getUTCFullYear(), bdtNow.getUTCMonth(), 1) - 6 * 3600000);
+      if (fromInput) fromInput.value = toBdtYmd(firstDay);
       if (toInput) toInput.value = todayStr;
     }
 
@@ -5502,6 +5771,7 @@ $("#broadcast-start-send-btn")?.addEventListener("click", async () => {
         body: JSON.stringify({
           leadId: lead.id,
           phone: lead.phone,
+          jid: lead.jid,
           text: personalizedText,
         }),
       });

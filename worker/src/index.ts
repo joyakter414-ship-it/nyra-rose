@@ -10,11 +10,11 @@ import {
   handleIncoming,
   parseScheduledTimeToMs,
   processDueFollowups,
+  resolveWhatsAppJid,
   syncBookingToTodo,
   type IncomingMessage,
 } from "./brain";
 import {
-  addUsage,
   createBooking,
   createBudgetEntry,
   createNote,
@@ -205,6 +205,7 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
         // - Does not see underlying Cloudflare Neuron quotas or raw model IDs
         const clientSettings: Partial<Settings> & { modelLabel: string } = {
           enabled: settings.enabled,
+          autoStopAtFreeLimit: settings.autoStopAtFreeLimit,
           instantReplyPaused: settings.instantReplyPaused,
           pausedInstantChats: settings.pausedInstantChats,
           provider: "workers-ai",
@@ -234,6 +235,8 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
             isLive: false,
             accountWide: false,
             freePerDay: 0,
+            limitReached: Boolean(settings.autoStopAtFreeLimit !== false && usage.limitReached),
+            resetsAtMs: usage.resetsAtMs,
             today: {
               day: usage.today?.day || new Date().toISOString().slice(0, 10),
               neurons: 0,
@@ -721,27 +724,23 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
       }
 
       const now = Date.now();
-      const jid = `${cleanPhone}@s.whatsapp.net`;
+      const jid = resolveWhatsAppJid(t.chat_id, t.phone) || `${cleanPhone}@s.whatsapp.net`;
       const existingQueue = (await kvGet<Array<{ jid: string; text: string; bookingId?: string }>>(env, "gateway_outbound_queue")) || [];
       existingQueue.push({ jid, text: message, bookingId: t.booking_id || t.id });
       await kvSet(env, "gateway_outbound_queue", existingQueue);
 
-      const estimatedNeurons = Math.max(15, Math.round((message.length / 4) * 0.85));
-      await Promise.all([
-        insertMessage(env, {
-          id: `task:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "task:manual_send",
-          neurons: estimatedNeurons,
-          created_at: now,
-        }).catch(() => {}),
-        addUsage(env, estimatedNeurons).catch(() => {}),
-      ]);
+      await insertMessage(env, {
+        id: `task:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "task:manual_send",
+        neurons: 0,
+        created_at: now,
+      }).catch(() => {});
 
       let updatedTodo: Todo | null = null;
       if (t.booking_id) {
@@ -1106,33 +1105,25 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
       let queuedToGateway = false;
 
       if (body.sendViaGateway) {
-        const jid = b.chat_id?.endsWith("@s.whatsapp.net")
-          ? b.chat_id
-          : cleanPhone.length >= 7
-          ? `${cleanPhone}@s.whatsapp.net`
-          : null;
+        const jid = resolveWhatsAppJid(b.chat_id, b.phone);
         if (!jid) {
           return json({ error: "No valid WhatsApp number on this lead to send directly." }, 400);
         }
         const existingQueue = (await kvGet<Array<{ jid: string; text: string; bookingId?: string }>>(env, "gateway_outbound_queue")) || [];
         existingQueue.push({ jid, text: message, bookingId: b.id });
         await kvSet(env, "gateway_outbound_queue", existingQueue);
-        const estimatedNeurons = Math.max(15, Math.round((message.length / 4) * 0.85));
-        await Promise.all([
-          insertMessage(env, {
-            id: `followup:${crypto.randomUUID()}`,
-            chat_id: jid,
-            role: "assistant",
-            sender: null,
-            sender_name: "Nyra Rose",
-            content: message,
-            source: "whatsapp",
-            model: "crm:followup",
-            neurons: estimatedNeurons,
-            created_at: now,
-          }).catch(() => {}),
-          addUsage(env, estimatedNeurons).catch(() => {}),
-        ]);
+        await insertMessage(env, {
+          id: `followup:${crypto.randomUUID()}`,
+          chat_id: jid,
+          role: "assistant",
+          sender: null,
+          sender_name: "Nyra Rose",
+          content: message,
+          source: "whatsapp",
+          model: "crm:followup",
+          neurons: 0,
+          created_at: now,
+        }).catch(() => {});
         queuedToGateway = true;
       }
 
@@ -1520,8 +1511,10 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
                  c.name AS chat_pushname
           FROM bookings b
           LEFT JOIN chats c ON b.chat_id = c.chat_id
-          WHERE (b.phone IS NOT NULL AND b.phone != '')
-             OR (b.chat_id IS NOT NULL AND b.chat_id LIKE '%@s.whatsapp.net')
+          WHERE (
+            (b.phone IS NOT NULL AND b.phone != '')
+            OR (b.chat_id IS NOT NULL AND (b.chat_id LIKE '%@s.whatsapp.net' OR b.chat_id LIKE '%@lid'))
+          )
         `;
 
         const conditions: string[] = [];
@@ -1578,7 +1571,7 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
             firstName,
             phone: cleanPhone,
             digits,
-            jid: `${digits}@s.whatsapp.net`,
+            jid: resolveWhatsAppJid(typeof row.chat_id === "string" ? row.chat_id : null, cleanPhone) || `${digits}@s.whatsapp.net`,
             status: String(row.status || "lead"),
             requirements: String(row.requirements || ""),
             notes: String(row.notes || ""),
@@ -1595,7 +1588,7 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
           SELECT c.chat_id, c.name, c.last_at
           FROM chats c
           WHERE c.is_group = 0
-            AND c.chat_id LIKE '%@s.whatsapp.net'
+            AND (c.chat_id LIKE '%@s.whatsapp.net' OR c.chat_id LIKE '%@lid')
         `;
         const chatConditions: string[] = [];
         const chatBindings: unknown[] = [];
@@ -1648,7 +1641,7 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
             firstName,
             phone: cleanPhone,
             digits,
-            jid: `${digits}@s.whatsapp.net`,
+            jid: rawChat.includes("@") ? rawChat : `${digits}@s.whatsapp.net`,
             status: "lead",
             requirements: "Direct WhatsApp Contact",
             notes: "Direct 1-on-1 WhatsApp chat",
@@ -1666,18 +1659,19 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
       const body = (await request.json()) as {
         leadId?: string;
         phone?: string;
+        jid?: string;
         text?: string;
       };
-      if (!body.phone || !body.text?.trim()) {
+      if ((!body.phone && !body.jid) || !body.text?.trim()) {
         return json({ error: "Phone number and message text are required." }, 400);
       }
 
-      const digits = body.phone.replace(/\D/g, "");
+      const digits = (body.phone || body.jid?.split("@")[0] || "").replace(/\D/g, "");
       if (digits.length < 7) {
         return json({ error: "Invalid phone number." }, 400);
       }
 
-      const jid = `${digits}@s.whatsapp.net`;
+      const jid = resolveWhatsAppJid(body.jid, body.phone) || `${digits}@s.whatsapp.net`;
       const message = body.text.trim();
       const now = Date.now();
 
@@ -1686,24 +1680,20 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
       existingQueue.push({ jid, text: message, bookingId: body.leadId });
       await kvSet(env, "gateway_outbound_queue", existingQueue);
 
-      const estimatedNeurons = Math.max(10, Math.round((message.length / 4) * 0.8));
-      await Promise.all([
-        insertMessage(env, {
-          id: `broadcast:${crypto.randomUUID()}`,
-          chat_id: jid,
-          role: "assistant",
-          sender: null,
-          sender_name: "Nyra Rose",
-          content: message,
-          source: "whatsapp",
-          model: "broadcast:direct",
-          neurons: estimatedNeurons,
-          created_at: now,
-        }).catch(() => {}),
-        addUsage(env, estimatedNeurons).catch(() => {}),
-      ]);
+      await insertMessage(env, {
+        id: `broadcast:${crypto.randomUUID()}`,
+        chat_id: jid,
+        role: "assistant",
+        sender: null,
+        sender_name: "Nyra Rose",
+        content: message,
+        source: "whatsapp",
+        model: "broadcast:direct",
+        neurons: 0,
+        created_at: now,
+      }).catch(() => {});
 
-      if (body.leadId) {
+      if (body.leadId && !body.leadId.startsWith("chat_") && !body.leadId.startsWith("manual_")) {
         await env.DB.prepare(
           "UPDATE bookings SET last_followup_at = ?, followup_count = followup_count + 1 WHERE id = ?"
         ).bind(now, body.leadId).run().catch(() => {});
@@ -1714,7 +1704,7 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
 
     case "POST /api/broadcast/send-batch": {
       const body = (await request.json()) as {
-        leads: Array<{ id?: string; phone: string; name?: string; firstName?: string; requirements?: string }>;
+        leads: Array<{ id?: string; phone: string; jid?: string; name?: string; firstName?: string; requirements?: string }>;
         messageTemplate: string;
         fromDate?: string;
         toDate?: string;
@@ -1734,10 +1724,10 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
 
       let queuedCount = 0;
       for (const lead of body.leads) {
-        const digits = lead.phone.replace(/\D/g, "");
+        const digits = (lead.phone || lead.jid?.split("@")[0] || "").replace(/\D/g, "");
         if (digits.length < 7) continue;
 
-        const jid = `${digits}@s.whatsapp.net`;
+        const jid = resolveWhatsAppJid(lead.jid, lead.phone) || `${digits}@s.whatsapp.net`;
         const fullName = lead.name || "Friend";
         const firstName = lead.firstName || fullName.split(/\s+/)[0] || fullName;
         const deal = lead.requirements || "our video packages";
@@ -1751,7 +1741,6 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
 
         outboundItems.push({ jid, text: customized, bookingId: lead.id });
 
-        const estimatedNeurons = Math.max(10, Math.round((customized.length / 4) * 0.8));
         insertMessage(env, {
           id: `broadcast:${crypto.randomUUID()}`,
           chat_id: jid,
@@ -1761,11 +1750,11 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
           content: customized,
           source: "whatsapp",
           model: "broadcast:batch_campaign",
-          neurons: estimatedNeurons,
+          neurons: 0,
           created_at: now,
         }).catch(() => {});
 
-        if (lead.id) {
+        if (lead.id && !lead.id.startsWith("chat_") && !lead.id.startsWith("manual_")) {
           env.DB.prepare(
             "UPDATE bookings SET last_followup_at = ?, followup_count = followup_count + 1 WHERE id = ?"
           ).bind(now, lead.id).run().catch(() => {});

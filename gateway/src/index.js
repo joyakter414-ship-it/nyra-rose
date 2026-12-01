@@ -28,8 +28,10 @@ const log = pino({ level: process.env.LOG_LEVEL || "info", transport: undefined 
 // Baileys is very chatty; keep its own logs quiet unless debugging.
 const waLog = log.child({ module: "baileys" }, { level: process.env.BAILEYS_LOG_LEVEL || "warn" });
 
-/** Don't answer messages older than this (e.g. backlog delivered after downtime). */
+/** Don't send instant AI replies to backlog messages older than this. */
 const MAX_MESSAGE_AGE_MS = 10 * 60_000;
+/** Still capture CRM leads for offline/reconnect backlog up to 24h old. */
+const MAX_BACKLOG_CAPTURE_MS = 24 * 60 * 60_000;
 /** Safety valve against reply loops / floods: max replies per chat per minute. */
 const MAX_REPLIES_PER_MINUTE = 8;
 const HEARTBEAT_MS = 25_000;
@@ -161,15 +163,29 @@ function fatalRetry(err) {
 
 function extractText(message) {
   const m = normalizeMessageContent(message);
-  if (!m) return "";
-  return (
+  if (!m) return { text: "", mediaOnly: false };
+  const text = (
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
     m.documentMessage?.caption ||
+    m.buttonsResponseMessage?.selectedDisplayText ||
+    m.templateButtonReplyMessage?.selectedDisplayText ||
+    m.listResponseMessage?.title ||
+    m.interactiveResponseMessage?.body?.text ||
     ""
   ).trim();
+  if (text) return { text, mediaOnly: false };
+
+  if (m.audioMessage) return { text: "[Voice message]", mediaOnly: true };
+  if (m.imageMessage) return { text: "[Image attached]", mediaOnly: true };
+  if (m.videoMessage) return { text: "[Video attached]", mediaOnly: true };
+  if (m.documentMessage) return { text: "[Document attached]", mediaOnly: true };
+  if (m.stickerMessage) return { text: "[Sticker]", mediaOnly: true };
+  if (m.contactMessage || m.contactsArrayMessage) return { text: "[Contact shared]", mediaOnly: true };
+  if (m.locationMessage) return { text: "[Location shared]", mediaOnly: true };
+  return { text: "", mediaOnly: false };
 }
 
 function contextInfoOf(message) {
@@ -221,13 +237,16 @@ async function onMessage(msg) {
   if (chatJid === "status@broadcast" || chatJid.endsWith("@broadcast") || chatJid.endsWith("@newsletter")) return;
   if (!msg.message || msg.messageStubType) return;
 
-  const text = extractText(msg.message);
-  if (!text) return; // text only for now (voice/images can come later)
+  const isGroup = !!isJidGroup(chatJid);
+  const { text, mediaOnly } = extractText(msg.message);
+  if (!text) return;
+  if (mediaOnly && (isGroup || key.fromMe)) return;
 
   const sentAt = Number(msg.messageTimestamp || 0) * 1000;
-  if (sentAt && Date.now() - sentAt > MAX_MESSAGE_AGE_MS) return;
+  const ageMs = sentAt ? Date.now() - sentAt : 0;
+  if (sentAt && ageMs > MAX_BACKLOG_CAPTURE_MS) return;
+  const backlogOnly = Boolean(sentAt && ageMs > MAX_MESSAGE_AGE_MS);
 
-  const isGroup = !!isJidGroup(chatJid);
   const isSelfChat = !isGroup && (isMe(chatJid) || isMe(key.remoteJidAlt));
   const ctx = contextInfoOf(msg.message);
   const mentioned = isGroup && (
@@ -235,18 +254,32 @@ async function onMessage(msg) {
     isMe(ctx?.participant) // replying to one of Nyra Rose's messages
   );
 
+  // Resolve real phone number JID for @lid contacts when WhatsApp maps them
+  let resolvedAltJid = key.remoteJidAlt || null;
+  if (!isGroup && !isPnUser(chatJid) && !resolvedAltJid && chatJid.endsWith("@lid")) {
+    try {
+      resolvedAltJid = (await sock?.signalRepository?.lidMapping?.getPNForLID?.(chatJid)) || null;
+    } catch {}
+  }
+
+  const effectiveChatId = isGroup
+    ? chatJid
+    : jidNormalizedUser(isPnUser(chatJid) ? chatJid : resolvedAltJid || chatJid);
+
   const payload = {
     id: key.id,
-    chatId: isGroup ? chatJid : jidNormalizedUser(isPnUser(chatJid) ? chatJid : key.remoteJidAlt || chatJid),
+    chatId: effectiveChatId,
     chatName: isGroup ? await groupName(chatJid) : msg.pushName || null,
     isGroup,
     isSelfChat,
     fromMe: !!key.fromMe,
-    senderPhone: isGroup ? phoneOf(key.participant, key.participantAlt) : phoneOf(chatJid, key.remoteJidAlt),
+    senderPhone: isGroup ? phoneOf(key.participant, key.participantAlt) : phoneOf(chatJid, resolvedAltJid),
     senderName: key.fromMe ? me.name : msg.pushName || null,
     text: text.slice(0, 4000),
     mentioned,
     timestamp: sentAt || Date.now(),
+    backlogOnly,
+    mediaOnly,
   };
 
   const decision = await brain("POST", "/gw/message", { json: payload });

@@ -7,6 +7,11 @@ export interface Settings {
   /** Master switch. When off, Nyra Rose stays silent on WhatsApp (dashboard chat still works). */
   enabled: boolean;
   /**
+   * Automatically pause Workers AI calls when daily usage reaches 10,000 free Neurons,
+   * and auto-resume when the new day starts at 00:00 UTC (6:00 AM BD).
+   */
+  autoStopAtFreeLimit: boolean;
+  /**
    * When true, Nyra Rose does NOT send instant replies to incoming WhatsApp messages
    * (allowing human team members to chat manually), while keeping ALL automated follow-ups
    * and 30-minute call reminders 100% active!
@@ -45,6 +50,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
+  autoStopAtFreeLimit: true,
   instantReplyPaused: false,
   pausedInstantChats: [],
   provider: "workers-ai",
@@ -92,6 +98,7 @@ function sanitize(s: Settings): Settings {
   };
   return {
     enabled: Boolean(s.enabled),
+    autoStopAtFreeLimit: s.autoStopAtFreeLimit !== false,
     instantReplyPaused: Boolean(s.instantReplyPaused),
     pausedInstantChats: [
       ...new Set(
