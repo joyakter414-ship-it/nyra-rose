@@ -465,7 +465,7 @@ async function getDueFollowups(env, now) {
        AND status NOT IN ('fake_lead', 'not_interested', 'completed', 'cancelled')
        AND followup_type != 'rejected'
      ORDER BY next_followup_at ASC
-     LIMIT 50`
+     LIMIT 8`
   ).bind(now).all();
   return results;
 }
@@ -3760,7 +3760,7 @@ async function dashboardRoutes(request, env, url) {
       await deleteBooking(env, id);
       return json({ ok: true });
     }
-    // ── Master Admin Only: Export Leads as CSV with Date Filter & Deep Details ──
+    // ── Leads CSV Export with Date Filter & Deep Details ──
     case "GET /api/bookings/export-csv": {
       let parseLeadDeal2 = function(rawReqs, rawNotes) {
         const raw = typeof rawReqs === "string" ? rawReqs : "";
@@ -3801,7 +3801,7 @@ async function dashboardRoutes(request, env, url) {
       };
       var parseLeadDeal = parseLeadDeal2, extractCompanyLink = extractCompanyLink2, csvCell = csvCell2;
       if (role !== "admin") {
-        return new Response(JSON.stringify({ error: "Forbidden: Master Admin Access Required" }), {
+        return new Response(JSON.stringify({ error: "Export CSV is not enabled for this workspace session." }), {
           status: 403,
           headers: { "Content-Type": "application/json" }
         });

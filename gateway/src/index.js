@@ -142,9 +142,9 @@ async function start() {
   });
 
   sock.ev.on("messages.upsert", ({ messages, type }) => {
-    if (type !== "notify") return;
+    if (type !== "notify" && type !== "append") return;
     for (const msg of messages) {
-      onMessage(msg).catch((err) => log.error({ err: String(err), stack: err?.stack }, "Failed to handle message"));
+      onMessage(msg, type).catch((err) => log.error({ err: String(err), stack: err?.stack }, "Failed to handle message"));
     }
   });
 }
@@ -230,25 +230,31 @@ function rememberSent(id) {
   if (sentIds.size > 1000) sentIds.delete(sentIds.values().next().value);
 }
 
-async function onMessage(msg) {
+async function onMessage(msg, upsertType = "notify") {
   const key = msg.key;
   const chatJid = key?.remoteJid;
   if (!key?.id || !chatJid || sentIds.has(key.id)) return;
   if (chatJid === "status@broadcast" || chatJid.endsWith("@broadcast") || chatJid.endsWith("@newsletter")) return;
-  if (!msg.message || msg.messageStubType) return;
 
   const isGroup = !!isJidGroup(chatJid);
-  const { text, mediaOnly } = extractText(msg.message);
+  // Capture 1-on-1 incoming CIPHERTEXT stubs (stubType === 2) if Signal decryption missed during runner swap,
+  // using a separate stub: id so a decrypted retry arrival a moment later still processes normally.
+  const isCiphertextStub = !msg.message && msg.messageStubType === 2 && !isGroup && !key.fromMe;
+  if ((!msg.message || msg.messageStubType) && !isCiphertextStub) return;
+
+  const { text, mediaOnly } = isCiphertextStub
+    ? { text: "[Incoming WhatsApp message (syncing)]", mediaOnly: true }
+    : extractText(msg.message);
   if (!text) return;
   if (mediaOnly && (isGroup || key.fromMe)) return;
 
   const sentAt = Number(msg.messageTimestamp || 0) * 1000;
   const ageMs = sentAt ? Date.now() - sentAt : 0;
   if (sentAt && ageMs > MAX_BACKLOG_CAPTURE_MS) return;
-  const backlogOnly = Boolean(sentAt && ageMs > MAX_MESSAGE_AGE_MS);
+  const backlogOnly = Boolean(upsertType === "append" || isCiphertextStub || (sentAt && ageMs > MAX_MESSAGE_AGE_MS));
 
   const isSelfChat = !isGroup && (isMe(chatJid) || isMe(key.remoteJidAlt));
-  const ctx = contextInfoOf(msg.message);
+  const ctx = msg.message ? contextInfoOf(msg.message) : undefined;
   const mentioned = isGroup && (
     (ctx?.mentionedJid || []).some(isMe) ||
     isMe(ctx?.participant) // replying to one of Nyra Rose's messages
@@ -267,14 +273,14 @@ async function onMessage(msg) {
     : jidNormalizedUser(isPnUser(chatJid) ? chatJid : resolvedAltJid || chatJid);
 
   const payload = {
-    id: key.id,
+    id: isCiphertextStub ? `stub:${key.id}` : key.id,
     chatId: effectiveChatId,
-    chatName: isGroup ? await groupName(chatJid) : msg.pushName || null,
+    chatName: isGroup ? await groupName(chatJid) : msg.pushName || msg.verifiedBizName || null,
     isGroup,
     isSelfChat,
     fromMe: !!key.fromMe,
     senderPhone: isGroup ? phoneOf(key.participant, key.participantAlt) : phoneOf(chatJid, resolvedAltJid),
-    senderName: key.fromMe ? me.name : msg.pushName || null,
+    senderName: key.fromMe ? me.name : msg.pushName || msg.verifiedBizName || null,
     text: text.slice(0, 4000),
     mentioned,
     timestamp: sentAt || Date.now(),
@@ -342,11 +348,12 @@ async function sendStatus(extra = {}) {
         if (!item?.jid || !item?.text) continue;
         try {
           await sock.sendPresenceUpdate("composing", item.jid).catch(() => {});
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 1200));
           const sent = await sock.sendMessage(item.jid, { text: item.text });
           rememberSent(sent?.key?.id);
           await sock.sendPresenceUpdate("paused", item.jid).catch(() => {});
           log.info(`📤 Sent scheduled follow-up/reminder to ${item.jid}`);
+          await new Promise((r) => setTimeout(r, 600));
         } catch (sendErr) {
           log.warn({ err: String(sendErr), jid: item.jid }, "Failed to send scheduled follow-up");
         }

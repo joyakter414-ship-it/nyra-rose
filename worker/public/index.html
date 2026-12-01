@@ -45,79 +45,83 @@
   <!-- Studio App Shell -->
   <div id="app" class="hidden">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark"><span>🌹</span></div>
-        <div class="brand-copy">
-          <div class="brand-title-row">
-            <b>Nyra Rose</b>
-            <span id="role-badge" class="badge" style="font-size: 10px;"></span>
+      <div class="topbar-main-row">
+        <div class="brand">
+          <div class="brand-mark"><span>🌹</span></div>
+          <div class="brand-copy">
+            <div class="brand-title-row">
+              <b>Nyra Rose</b>
+              <span id="role-badge" class="badge" style="font-size: 10px;"></span>
+            </div>
+            <small>Vidmox AI Studio · 24/7</small>
           </div>
-          <small>Vidmox AI Studio · 24/7</small>
+        </div>
+
+        <div class="topbar-actions">
+          <div id="topbar-live-clock" class="studio-clock-pill" title="Bangladesh Standard Time (UTC+6)">
+            <span class="dot on" id="topbar-gw-dot"></span>
+            <span id="topbar-clock-text">BD Live</span>
+          </div>
+          <button id="cmd-palette-trigger" type="button" class="ghost small studio-icon-btn" title="Quick Command Palette (⌘K or Ctrl+K)">
+            <span>⌘K</span>
+          </button>
+          <button id="theme-toggle-btn" type="button" class="ghost small studio-icon-btn" title="Switch Dark / Light Studio Theme">
+            <span id="theme-toggle-icon">☀️</span>
+          </button>
+          <button id="topbar-instant-pause-btn" type="button" class="small ghost" title="Toggle Instant AI Reply while keeping Automated Follow-Ups Active" style="font-weight: 600;">
+            ⚡ Instant Reply: ON
+          </button>
+          <button id="logout" class="ghost small">Sign out</button>
         </div>
       </div>
 
-      <nav aria-label="Workspace navigation">
-        <button data-tab="home" class="tab active">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
-          <span>Overview</span>
-        </button>
-        <button data-tab="chat" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-          <span>Talk to her</span>
-        </button>
-        <button data-tab="chats" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span>Inbox</span>
-        </button>
-        <button data-tab="bookings" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>
-          <span>Booked Calls</span>
-          <span id="nav-badge-bookings" class="nav-count-pill hidden">0</span>
-        </button>
-        <button data-tab="broadcast" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5-5 18-4-8-9-5Z"/><path d="M14 14l7-7"/></svg>
-          <span>Lead Broadcast</span>
-          <span id="nav-badge-broadcast" class="nav-count-pill hidden">0</span>
-        </button>
-        <button data-tab="budget" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/><rect width="20" height="14" x="2" y="5" rx="2"/></svg>
-          <span>Budget &amp; Vault</span>
-          <span id="nav-badge-budget" class="nav-count-pill hidden">0</span>
-        </button>
-        <button data-tab="todos" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span>Task Bar</span>
-          <span id="nav-badge-todos" class="nav-count-pill hidden">0</span>
-        </button>
-        <button data-tab="rules" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>Rules</span>
-        </button>
-        <button data-tab="notes" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <span>Memory</span>
-        </button>
-        <button data-tab="settings" class="tab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Settings</span>
-        </button>
-      </nav>
-
-      <div class="topbar-actions">
-        <div id="topbar-live-clock" class="studio-clock-pill" title="Bangladesh Standard Time (UTC+6)">
-          <span class="dot on" id="topbar-gw-dot"></span>
-          <span id="topbar-clock-text">BD Live</span>
-        </div>
-        <button id="cmd-palette-trigger" type="button" class="ghost small studio-icon-btn" title="Quick Command Palette (⌘K or Ctrl+K)">
-          <span>⌘K</span>
-        </button>
-        <button id="theme-toggle-btn" type="button" class="ghost small studio-icon-btn" title="Switch Dark / Light Studio Theme">
-          <span id="theme-toggle-icon">☀️</span>
-        </button>
-        <button id="topbar-instant-pause-btn" type="button" class="small ghost" title="Toggle Instant AI Reply while keeping Automated Follow-Ups Active" style="font-weight: 600;">
-          ⚡ Instant Reply: ON
-        </button>
-        <button id="logout" class="ghost small">Sign out</button>
+      <div class="topbar-nav-row">
+        <nav aria-label="Workspace navigation">
+          <button data-tab="home" class="tab active">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+            <span>Overview</span>
+          </button>
+          <button data-tab="chat" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span>Talk to her</span>
+          </button>
+          <button data-tab="chats" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Inbox</span>
+          </button>
+          <button data-tab="bookings" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>
+            <span>Booked Calls</span>
+            <span id="nav-badge-bookings" class="nav-count-pill hidden">0</span>
+          </button>
+          <button data-tab="broadcast" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5-5 18-4-8-9-5Z"/><path d="M14 14l7-7"/></svg>
+            <span>Lead Broadcast</span>
+            <span id="nav-badge-broadcast" class="nav-count-pill hidden">0</span>
+          </button>
+          <button data-tab="budget" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/><rect width="20" height="14" x="2" y="5" rx="2"/></svg>
+            <span>Budget &amp; Vault</span>
+            <span id="nav-badge-budget" class="nav-count-pill hidden">0</span>
+          </button>
+          <button data-tab="todos" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span>Task Bar</span>
+            <span id="nav-badge-todos" class="nav-count-pill hidden">0</span>
+          </button>
+          <button data-tab="rules" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Rules</span>
+          </button>
+          <button data-tab="notes" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>Memory</span>
+          </button>
+          <button data-tab="settings" class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
       </div>
     </header>
 
@@ -162,7 +166,7 @@
             </div>
           </div>
 
-          <!-- Center: Floating Dialogue Bubble -->
+          <!-- Lower-Right: Floating Companion Bubble (Open Hero Showcase Keeps Hsin Clear) -->
           <div class="studio-hero-companion" id="hero-anime-companion">
             <div class="anime-dialogue-bubble" id="anime-dialogue-bubble">
               <div class="anime-dialogue-header">
@@ -185,30 +189,33 @@
               <div class="anime-dialogue-tail"></div>
             </div>
           </div>
+        </div>
+      </div>
 
-          <!-- Right: 2x2 Frosted Metric Cards -->
-          <div class="studio-hero-metrics">
-            <div class="hero-metric-card" data-jump-tab="home">
-              <span class="hero-metric-label">GATEWAY LINK</span>
-              <strong class="hero-metric-val" id="hero-metric-gw">Connected</strong>
-              <span class="hero-metric-sub" id="hero-metric-gw-sub">Vidmox · 24/7 Live</span>
-            </div>
-            <div class="hero-metric-card" data-jump-tab="todos">
-              <span class="hero-metric-label">DUE TODAY</span>
-              <strong class="hero-metric-val" id="hero-metric-today">0</strong>
-              <span class="hero-metric-sub">Scheduled AI actions</span>
-            </div>
-            <div class="hero-metric-card" data-jump-tab="bookings">
-              <span class="hero-metric-label">ACTIVE PIPELINE</span>
-              <strong class="hero-metric-val" id="hero-metric-leads">0</strong>
-              <span class="hero-metric-sub" id="hero-metric-leads-sub">CRM leads &amp; calls</span>
-            </div>
-            <div class="hero-metric-card" data-jump-tab="todos">
-              <span class="hero-metric-label">NEXT AI DISPATCH</span>
-              <strong class="hero-metric-val mono-text" id="hero-metric-next">—</strong>
-              <span class="hero-metric-sub" id="hero-metric-next-sub">Live countdown</span>
-            </div>
-          </div>
+      <!-- Full-Width 4-Column KPI Strip Directly Below Hero -->
+      <div class="hero-metrics-strip">
+        <div class="hero-metric-card" data-jump-tab="home">
+          <span class="hero-metric-label">GATEWAY LINK</span>
+          <strong class="hero-metric-val" id="hero-metric-gw">Connected</strong>
+          <span class="hero-metric-sub" id="hero-metric-gw-sub">Vidmox · 24/7 Live</span>
+        </div>
+        <div class="hero-metric-card" id="hero-today-leads-kpi" title="Jump to Today's New Leads List">
+          <span class="hero-metric-label">TODAY'S NEW LEADS</span>
+          <strong class="hero-metric-val" id="hero-metric-today-leads">0</strong>
+          <span class="hero-metric-sub" id="hero-metric-today-leads-sub">Received today (BD Time)</span>
+        </div>
+        <div class="hero-metric-card" data-jump-tab="bookings">
+          <span class="hero-metric-label">ACTIVE PIPELINE</span>
+          <strong class="hero-metric-val" id="hero-metric-leads">0</strong>
+          <span class="hero-metric-sub" id="hero-metric-leads-sub">CRM leads &amp; calls</span>
+        </div>
+        <div class="hero-metric-card" data-jump-tab="todos">
+          <span class="hero-metric-label">
+            <span>NEXT AI DISPATCH</span>
+            <span class="hero-dispatch-meta"><span id="hero-metric-today">0</span> due</span>
+          </span>
+          <strong class="hero-metric-val mono-text" id="hero-metric-next">—</strong>
+          <span class="hero-metric-sub" id="hero-metric-next-sub">Live countdown</span>
         </div>
       </div>
 
@@ -293,8 +300,53 @@
         </div>
       </div>
 
+      <!-- Daily Command Split: Today's New Leads List + AI Follow-Up Timeline -->
+      <div class="home-daily-grid">
+        <!-- Today's New Leads Summary & Live List on Home -->
+        <div class="card" id="home-today-leads-card">
+          <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
+            <div class="card-title-group">
+              <div class="card-icon-cap">🆕</div>
+              <div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <h2 style="margin: 0;">Today's New Leads List</h2>
+                  <span id="home-today-leads-count" class="badge badge-confirmed" style="font-size: 11px;">0 New Today</span>
+                </div>
+                <p class="muted small-text" id="home-today-leads-sub" style="margin: 2px 0 0;">
+                  All new WhatsApp &amp; CRM leads received today (Bangladesh Time · GMT+6).
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+              <button type="button" class="small ghost home-lead-range-btn active" data-range="today">🆕 Today</button>
+              <button type="button" class="small ghost home-lead-range-btn" data-range="yesterday">Yesterday</button>
+              <button type="button" class="small ghost home-lead-range-btn" data-range="last7">Last 7 Days</button>
+              <button type="button" id="home-open-leads-btn" class="small">📅 Open All Leads CRM →</button>
+            </div>
+          </div>
+          <div id="home-today-leads-list" class="rules-list home-daily-list" style="margin-top: 12px;"></div>
+        </div>
+
+        <!-- Today's AI Follow-Up & Task Schedule Preview on Home -->
+        <div class="card" id="home-today-tasks-card">
+          <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
+            <div class="card-title-group">
+              <div class="card-icon-cap">📅</div>
+              <div>
+                <h2 style="margin: 0;">Today's AI Follow-Up &amp; Task Timeline</h2>
+                <p class="muted small-text" style="margin: 2px 0 0;">
+                  Live schedule of when Nyra Rose will follow up with each client today and the exact WhatsApp message she will send. Auto-updates when clients say <i>"tomorrow"</i>, <i>"today 1 pm"</i>, or <i>"21 date"</i>.
+                </p>
+              </div>
+            </div>
+            <button type="button" id="home-open-tasks-btn" class="small">✅ Open Task Command Center →</button>
+          </div>
+          <div id="home-today-tasks-list" class="rules-list home-daily-list" style="margin-top: 12px;"></div>
+        </div>
+      </div>
+
       <!-- Dedicated Pause Instant Reply & Active Follow-Up Section on Home -->
-      <div class="card" style="margin-top: 16px;">
+      <div class="card" id="home-instant-pause-card" style="margin-top: 16px;">
         <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
           <div class="card-title-group">
             <div class="card-icon-cap">⏸️</div>
@@ -334,48 +386,6 @@
           </div>
           <div id="home-paused-chats-list" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
         </div>
-      </div>
-
-      <!-- Today's New Leads Summary & Live List on Home -->
-      <div class="card" id="home-today-leads-card" style="margin-top: 16px;">
-        <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
-          <div class="card-title-group">
-            <div class="card-icon-cap">🆕</div>
-            <div>
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <h2 style="margin: 0;">Today's New Leads List</h2>
-                <span id="home-today-leads-count" class="badge badge-confirmed" style="font-size: 11px;">0 New Today</span>
-              </div>
-              <p class="muted small-text" id="home-today-leads-sub" style="margin: 2px 0 0;">
-                All new WhatsApp &amp; CRM leads received today (Bangladesh Time · GMT+6).
-              </p>
-            </div>
-          </div>
-          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-            <button type="button" class="small ghost home-lead-range-btn active" data-range="today">🆕 Today</button>
-            <button type="button" class="small ghost home-lead-range-btn" data-range="yesterday">Yesterday</button>
-            <button type="button" class="small ghost home-lead-range-btn" data-range="last7">Last 7 Days</button>
-            <button type="button" id="home-open-leads-btn" class="small">📅 Open All Leads CRM →</button>
-          </div>
-        </div>
-        <div id="home-today-leads-list" class="rules-list" style="margin-top: 12px;"></div>
-      </div>
-
-      <!-- Today's AI Follow-Up & Task Schedule Preview on Home -->
-      <div class="card" id="home-today-tasks-card" style="margin-top: 16px;">
-        <div class="chat-head" style="flex-wrap: wrap; gap: 12px;">
-          <div class="card-title-group">
-            <div class="card-icon-cap">📅</div>
-            <div>
-              <h2 style="margin: 0;">Today's AI Follow-Up &amp; Task Timeline</h2>
-              <p class="muted small-text" style="margin: 2px 0 0;">
-                Live schedule of when Nyra Rose will follow up with each client today and the exact WhatsApp message she will send. Auto-updates when clients say <i>"tomorrow"</i>, <i>"today 1 pm"</i>, or <i>"21 date"</i>.
-              </p>
-            </div>
-          </div>
-          <button type="button" id="home-open-tasks-btn" class="small">✅ Open Task Command Center →</button>
-        </div>
-        <div id="home-today-tasks-list" class="rules-list" style="margin-top: 12px;"></div>
       </div>
     </section>
 
@@ -502,7 +512,7 @@
             <button id="crm-open-broadcast-btn" class="small ghost" style="border-color: #a78bfa; color: #a78bfa;" title="Broadcast a WhatsApp message to leads in any date range">📢 Lead Broadcast</button>
             <button id="toggle-add-booking-btn" class="small">+ Log Lead / Call</button>
             <button id="refresh-bookings-btn" class="ghost small">↻ Refresh</button>
-            <button id="export-leads-csv-btn" class="ghost small hidden" title="Master Admin Only — Downloads all client leads with phone numbers as CSV">⬇ Export CSV</button>
+            <button id="export-leads-csv-btn" class="ghost small hidden" title="Downloads filtered client leads with phone numbers as CSV">⬇ Export CSV</button>
           </div>
         </div>
 
@@ -709,15 +719,15 @@
         </div>
       </div>
 
-      <!-- Master Admin Export Leads CSV Modal with Date Range Selector -->
+      <!-- Export Leads CSV Modal with Date Range Selector -->
       <div id="export-csv-modal" class="studio-modal-backdrop hidden">
         <div class="card studio-modal-card" style="max-width: 540px;">
           <div class="chat-head">
-            <h2 style="margin: 0; font-size: 16px;">📥 Master Admin: Download Client Leads CSV</h2>
+            <h2 style="margin: 0; font-size: 16px;">📥 Download Client Leads CSV</h2>
             <button id="close-export-csv-modal" class="ghost small">✕</button>
           </div>
           <p class="muted small-text" style="margin: 6px 0 12px;">
-            🔒 <b>Master Admin Only</b> (Hidden from Management). Export client leads with phone numbers, usernames, lead dates, company links, requested video styles, and package/budget deals.
+            Export client leads with phone numbers, usernames, lead dates, company links, requested video styles, and package/budget deals.
           </p>
 
           <!-- Quick Date Range Presets -->
@@ -1694,7 +1704,7 @@
         </div>
 
         <label class="switch switch-tile"><input type="checkbox" name="enabled" /> <span><b>Nyra Rose Master Switch</b> — Answers incoming WhatsApp messages</span></label>
-        <label class="switch switch-tile" style="margin-top: 8px;"><input type="checkbox" name="autoStopAtFreeLimit" /> <span><b>Daily 10,000 Free Neurons Auto-Stop Guard</b> — Automatically pauses AI when daily usage hits 10,000 free Neurons and resumes automatically next day (00:00 UTC / 6:00 AM BD)</span></label>
+        <label class="switch switch-tile" id="quota-guard-setting-row" style="margin-top: 8px;"><input type="checkbox" name="autoStopAtFreeLimit" /> <span><b>Daily 10,000 Free Neurons Auto-Stop Guard</b> — Automatically pauses AI when daily usage hits 10,000 free Neurons and resumes automatically next day (00:00 UTC / 6:00 AM BD)</span></label>
 
         <fieldset style="margin-top: 14px;">
           <legend>⏸️ Pause Instant AI Reply &amp; Paused Chats (Follow-Ups Stay Active)</legend>
@@ -1731,12 +1741,12 @@
 
         <fieldset>
           <legend>🧠 AI Brain &amp; Generation Parameters</legend>
-          <label id="admin-model-group">AI model (Cloudflare Workers AI)
+          <label id="engine-select-group">AI model (Cloudflare Workers AI)
             <select name="model" id="model-select"></select>
           </label>
-          <div id="client-model-group" class="hidden">
+          <div id="engine-summary-group" class="hidden">
             <label>AI Model Engine
-              <select id="client-model-display"></select>
+              <select id="engine-display-select"></select>
             </label>
           </div>
           <div class="row" style="margin-top: 10px;">
@@ -1749,7 +1759,7 @@
           </label>
         </fieldset>
 
-        <!-- Security & Access Password (Visible to Management & Admin) -->
+        <!-- Security & Access Password -->
         <fieldset id="security-password-fieldset">
           <legend>🔐 Security &amp; Dashboard Password</legend>
           <label>Dashboard Login Password <span class="muted">(change your Sanctuary access password anytime)</span>
@@ -1764,7 +1774,7 @@
           </p>
         </fieldset>
 
-        <fieldset id="admin-only-fieldset" class="hidden">
+        <fieldset id="engine-branding-fieldset" class="hidden">
           <legend>⚙️ Engine Branding Configuration</legend>
           <label>Displayed AI Engine Name
             <input name="publicModelName" placeholder="e.g. Nyra Rose Intelligence 🌹" />

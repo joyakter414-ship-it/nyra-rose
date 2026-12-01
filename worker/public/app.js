@@ -41,6 +41,7 @@ function signOut() {
   clearInterval(pollTimer);
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
+  window.location.reload();
 }
 
 $("#login-form").addEventListener("submit", async (e) => {
@@ -350,14 +351,15 @@ async function refreshOverview() {
   renderInstantReplyControls();
   if (typeof updateStudioPulse === "function") updateStudioPulse();
 
-  // Show Export CSV button only for master admin — hidden from management (client)
   const exportBtn = $("#export-leads-csv-btn");
-  if (exportBtn) {
-    if (isClient) {
-      exportBtn.classList.add("hidden");
-    } else {
-      exportBtn.classList.remove("hidden");
-    }
+  if (isClient) {
+    exportBtn?.remove();
+    $("#export-csv-modal")?.remove();
+    $("#quota-guard-setting-row")?.remove();
+    $("#engine-select-group")?.remove();
+    $("#engine-branding-fieldset")?.remove();
+  } else if (exportBtn) {
+    exportBtn.classList.remove("hidden");
   }
 }
 
@@ -1746,6 +1748,12 @@ function renderHomeTodayLeads() {
   const badgeEl = $("#home-today-leads-count");
   if (badgeEl) {
     badgeEl.textContent = `${todayLeads.length} New Today · ${yesterdayLeads.length} Yesterday`;
+  }
+  const heroTodayLeads = $("#hero-metric-today-leads");
+  if (heroTodayLeads) heroTodayLeads.textContent = String(todayLeads.length);
+  const heroTodayLeadsSub = $("#hero-metric-today-leads-sub");
+  if (heroTodayLeadsSub) {
+    heroTodayLeadsSub.textContent = `Yesterday: ${yesterdayLeads.length} · BD Day (GMT+6)`;
   }
   const subEl = $("#home-today-leads-sub");
   if (subEl) {
@@ -3775,7 +3783,7 @@ $("#refresh-bookings-btn")?.addEventListener("click", () => {
   loadBookings();
 });
 
-// ── Master Admin: Export Leads as CSV with Date Filter Modal ────────────────
+// ── Export Leads as CSV with Date Filter Modal ───────────────────────────────
 const exportCsvModal = $("#export-csv-modal");
 const exportFromDate = $("#export-from-date");
 const exportToDate = $("#export-to-date");
@@ -3787,10 +3795,7 @@ function closeExportCsvModal() {
 }
 
 $("#export-leads-csv-btn")?.addEventListener("click", () => {
-  if (isClient) {
-    alert("Access Denied: Only Master Admin can export leads.");
-    return;
-  }
+  if (overview?.role === "client") return;
   if (exportCsvModal) {
     // Default to All Time
     if (exportFromDate) exportFromDate.value = "";
@@ -4020,25 +4025,28 @@ async function fillSettings() {
   const isClient = role === "client";
   const f = $("#settings-form");
 
-  const adminModelGroup = $("#admin-model-group");
-  const clientModelGroup = $("#client-model-group");
-  const clientModelDisplay = $("#client-model-display");
-  const adminOnlyFieldset = $("#admin-only-fieldset");
+  const engineSelectGroup = $("#engine-select-group");
+  const engineSummaryGroup = $("#engine-summary-group");
+  const engineDisplaySelect = $("#engine-display-select");
+  const engineBrandingFieldset = $("#engine-branding-fieldset");
+  const quotaGuardRow = $("#quota-guard-setting-row");
 
   if (isClient) {
-    if (adminModelGroup) adminModelGroup.classList.add("hidden");
-    if (clientModelGroup) clientModelGroup.classList.remove("hidden");
-    if (clientModelDisplay) {
+    engineSelectGroup?.remove();
+    engineBrandingFieldset?.remove();
+    quotaGuardRow?.remove();
+    if (engineSummaryGroup) engineSummaryGroup.classList.remove("hidden");
+    if (engineDisplaySelect) {
       const labelText = s.modelLabel || s.model || "Nyra Rose Intelligence 🌹";
-      clientModelDisplay.replaceChildren(
+      engineDisplaySelect.replaceChildren(
         Object.assign(el("option", null, `${labelText} — Flagship Neural Engine (Active)`), { value: labelText })
       );
     }
-    if (adminOnlyFieldset) adminOnlyFieldset.classList.add("hidden");
   } else {
-    if (adminModelGroup) adminModelGroup.classList.remove("hidden");
-    if (clientModelGroup) clientModelGroup.classList.add("hidden");
-    if (adminOnlyFieldset) adminOnlyFieldset.classList.remove("hidden");
+    if (engineSelectGroup) engineSelectGroup.classList.remove("hidden");
+    if (engineSummaryGroup) engineSummaryGroup.classList.add("hidden");
+    if (engineBrandingFieldset) engineBrandingFieldset.classList.remove("hidden");
+    if (quotaGuardRow) quotaGuardRow.classList.remove("hidden");
 
     $("#model-select").replaceChildren(...(models || []).map((m) => Object.assign(el("option", null, m.label), { value: m.id })));
     if (f.model) f.model.value = s.model;
@@ -4131,7 +4139,10 @@ $("#settings-form").addEventListener("submit", async (e) => {
     const newPass = $("#mgmt-password-input")?.value?.trim();
     const payload = {
       enabled: f.enabled.checked,
-      autoStopAtFreeLimit: f.autoStopAtFreeLimit ? f.autoStopAtFreeLimit.checked : true,
+      autoStopAtFreeLimit:
+        !isClient && f.autoStopAtFreeLimit
+          ? f.autoStopAtFreeLimit.checked
+          : overview?.settings?.autoStopAtFreeLimit !== false,
       instantReplyPaused: f.instantReplyPaused ? f.instantReplyPaused.checked : Boolean(overview?.settings?.instantReplyPaused),
       pausedInstantChats: f.pausedInstantChats
         ? f.pausedInstantChats.value
@@ -4222,6 +4233,17 @@ $$(".hero-metric-card[data-jump-tab]").forEach((card) => {
   });
 });
 
+$("#hero-today-leads-kpi")?.addEventListener("click", () => {
+  const homeTabBtn = document.querySelector('.tab[data-tab="home"]');
+  if (homeTabBtn && !homeTabBtn.classList.contains("active")) homeTabBtn.click();
+  homeLeadRange = "today";
+  document.querySelectorAll(".home-lead-range-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.range === "today"),
+  );
+  if (typeof renderHomeTodayLeads === "function") renderHomeTodayLeads();
+  $("#home-today-leads-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
 // Live Studio Clock, Hero Metrics & Nav Count Badges
 function updateStudioPulse() {
   const now = Date.now();
@@ -4291,14 +4313,24 @@ function updateStudioPulse() {
   const activeLeadsCount = allLeads.filter(
     (b) => !["completed", "cancelled", "not_interested", "fake_lead"].includes(b.status),
   ).length;
-  const todayNewCount = allLeads.filter((b) => isSameBdtDay(b.created_at, now)).length;
+  const todayIdx = getBdtDayIndex(now);
+  const todayNewCount = allLeads.filter((b) => getBdtDayIndex(b.created_at) === todayIdx).length;
+  const yesterdayNewCount = allLeads.filter((b) => getBdtDayIndex(b.created_at) === todayIdx - 1).length;
+
+  const heroTodayLeads = $("#hero-metric-today-leads");
+  if (heroTodayLeads) heroTodayLeads.textContent = String(todayNewCount);
+  const heroTodayLeadsSub = $("#hero-metric-today-leads-sub");
+  if (heroTodayLeadsSub) {
+    heroTodayLeadsSub.textContent = `Yesterday: ${yesterdayNewCount} · BD Day (GMT+6)`;
+  }
+
   const heroLeads = $("#hero-metric-leads");
   if (heroLeads) {
     heroLeads.textContent = String(allLeads.length || 0);
   }
   const heroLeadsSub = $("#hero-metric-leads-sub");
   if (heroLeadsSub) {
-    heroLeadsSub.textContent = `🆕 ${todayNewCount} new today · CRM leads & calls`;
+    heroLeadsSub.textContent = `${activeLeadsCount} active · ${allLeads.length} total CRM`;
   }
   const navBookingsBadge = $("#nav-badge-bookings");
   if (navBookingsBadge) {

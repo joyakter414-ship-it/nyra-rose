@@ -1184,11 +1184,10 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
       return json({ ok: true });
     }
 
-    // ── Master Admin Only: Export Leads as CSV with Date Filter & Deep Details ──
+    // ── Leads CSV Export with Date Filter & Deep Details ──
     case "GET /api/bookings/export-csv": {
-      // 🔒 Strictly Master Admin only — Management Admin (role: "client") is blocked
       if (role !== "admin") {
-        return new Response(JSON.stringify({ error: "Forbidden: Master Admin Access Required" }), {
+        return new Response(JSON.stringify({ error: "Export CSV is not enabled for this workspace session." }), {
           status: 403,
           headers: { "Content-Type": "application/json" },
         });

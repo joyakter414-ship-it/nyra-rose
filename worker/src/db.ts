@@ -732,7 +732,7 @@ export async function getDueFollowups(env: AppEnv, now: number): Promise<Booking
        AND status NOT IN ('fake_lead', 'not_interested', 'completed', 'cancelled')
        AND followup_type != 'rejected'
      ORDER BY next_followup_at ASC
-     LIMIT 50`
+     LIMIT 8`
   )
     .bind(now)
     .all<Booking>();
