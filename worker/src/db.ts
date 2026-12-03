@@ -224,7 +224,19 @@ export async function ensureQueryIndexes(env: AppEnv): Promise<void> {
     await Promise.all([
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_todos_booking ON todos (booking_id, created_at)").run(),
       env.DB.prepare(
-        "CREATE INDEX IF NOT EXISTS idx_todos_due_ai ON todos (completed, auto_send, booking_id, scheduled_at_ms)",
+        `CREATE INDEX IF NOT EXISTS idx_todos_due_active ON todos (scheduled_at_ms ASC)
+         WHERE completed = 0
+           AND auto_send = 1
+           AND booking_id IS NULL
+           AND scheduled_at_ms IS NOT NULL
+           AND phone IS NOT NULL
+           AND ai_message IS NOT NULL`,
+      ).run(),
+      env.DB.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_bookings_due_active ON bookings (next_followup_at ASC)
+         WHERE next_followup_at IS NOT NULL
+           AND status NOT IN ('fake_lead', 'not_interested', 'completed', 'cancelled')
+           AND followup_type != 'rejected'`,
       ).run(),
       env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_bookings_phone ON bookings (phone, created_at)").run(),
     ]);
