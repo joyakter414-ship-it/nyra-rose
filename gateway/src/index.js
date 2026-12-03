@@ -34,7 +34,7 @@ const MAX_MESSAGE_AGE_MS = 10 * 60_000;
 const MAX_BACKLOG_CAPTURE_MS = 24 * 60 * 60_000;
 /** Safety valve against reply loops / floods: max replies per chat per minute. */
 const MAX_REPLIES_PER_MINUTE = 8;
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 45_000;
 const INSTANCE_ID = `gw_${Math.random().toString(36).slice(2, 8)}_${Date.now()}`;
 
 let sock = null;

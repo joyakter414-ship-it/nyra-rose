@@ -1512,16 +1512,37 @@ export async function generateSmartFollowupMessage(
 
   let history: Array<{ role: string; content: string; sender_name?: string | null }> = [];
   try {
-    const rows = await env.DB.prepare(
-      `SELECT role, content, sender_name FROM messages
-       WHERE chat_id = ?
-          OR chat_id = ?
-          OR (length(chat_id) >= 7 AND (chat_id LIKE ? OR chat_id LIKE ?))
-       ORDER BY created_at DESC LIMIT 20`
-    )
-      .bind(rawChat, jid || rawChat, `%${cleanDigits}%`, `%${cleanDigits.slice(-8)}%`)
-      .all<{ role: string; content: string; sender_name?: string | null }>();
-    history = (rows.results || []).reverse();
+    const candidates = Array.from(
+      new Set(
+        [
+          rawChat,
+          jid,
+          cleanDigits.length >= 7 ? `${cleanDigits}@s.whatsapp.net` : null,
+          cleanDigits.length >= 7 ? `${cleanDigits}@lid` : null,
+        ].filter((x): x is string => Boolean(x)),
+      ),
+    );
+    if (candidates.length > 0) {
+      const placeholders = candidates.map(() => "?").join(",");
+      const exactRows = await env.DB.prepare(
+        `SELECT role, content, sender_name FROM messages
+         WHERE chat_id IN (${placeholders})
+         ORDER BY created_at DESC LIMIT 20`,
+      )
+        .bind(...candidates)
+        .all<{ role: string; content: string; sender_name?: string | null }>();
+      history = (exactRows.results || []).reverse();
+    }
+    if (history.length === 0 && cleanDigits.length >= 8) {
+      const rows = await env.DB.prepare(
+        `SELECT role, content, sender_name FROM messages
+         WHERE chat_id LIKE ?
+         ORDER BY created_at DESC LIMIT 20`,
+      )
+        .bind(`%${cleanDigits.slice(-8)}%`)
+        .all<{ role: string; content: string; sender_name?: string | null }>();
+      history = (rows.results || []).reverse();
+    }
   } catch (err) {
     console.warn("Failed fetching conversation messages for smart follow-up:", err);
   }
@@ -1689,13 +1710,13 @@ export async function processDueFollowups(
 
     // Refresh real-time quota check before each AI-powered follow-up so we stop cleanly at 10,000
     if (!isZeroNeuronEssential && enforceQuota) {
+      if (quotaPaused) {
+        // Daily 10,000 Free Limit already reached: skip without redundant D1 queries until next UTC day
+        continue;
+      }
       const liveQ = await getDailyNeuronStatus(env).catch(() => null);
       if (liveQ?.limitReached) {
         quotaPaused = true;
-      }
-      if (quotaPaused) {
-        // Daily 10,000 Free Limit reached: pause AI follow-ups without clearing next_followup_at
-        // so they automatically resume at 00:00 UTC (6:00 AM BD) when 10,000 fresh free Neurons arrive.
         continue;
       }
     }

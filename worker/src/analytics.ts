@@ -122,6 +122,44 @@ export async function getLiveNeuronUsage(env: AppEnv): Promise<NeuronUsageReport
   const today = new Date().toISOString().slice(0, 10);
   const accountId = env.CF_ACCOUNT_ID || "b1063110432e3589537a148bd49d57ee";
 
+  // 0. Return cached Cloudflare analytics for 2 minutes to avoid unnecessary KV writes and external GraphQL calls
+  try {
+    const [cached, d1Today] = await Promise.all([
+      kvGet<{
+        day: string;
+        neurons: number;
+        requests: number;
+        recent?: Array<{ day: string; neurons: number; requests: number }>;
+        at: number;
+      }>(env, CF_TODAY_CACHE_KEY).catch(() => null),
+      env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?")
+        .bind(today)
+        .first<{ neurons: number; requests: number }>()
+        .catch(() => null),
+    ]);
+
+    if (cached && cached.day === today && Date.now() - cached.at < 120_000 && Array.isArray(cached.recent)) {
+      const effectiveTodayNeurons = Math.round(Math.max(Number(cached.neurons ?? 0), Number(d1Today?.neurons ?? 0)) * 10) / 10;
+      const effectiveTodayRequests = Math.max(Number(cached.requests ?? 0), Number(d1Today?.requests ?? 0));
+      return {
+        isLive: true,
+        accountWide: true,
+        freePerDay: FREE_NEURONS_PER_DAY,
+        limitReached: effectiveTodayNeurons >= FREE_NEURONS_PER_DAY,
+        remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - effectiveTodayNeurons) * 10) / 10),
+        resetsAtMs: getUtcDayResetMs(),
+        today: {
+          day: today,
+          neurons: effectiveTodayNeurons,
+          requests: effectiveTodayRequests,
+        },
+        recent: cached.recent,
+      };
+    }
+  } catch {
+    // Continue to live GraphQL or D1 fallback
+  }
+
   // 1. Try Live Cloudflare GraphQL API
   try {
     const accessToken = await getCloudflareAccessToken(env);
@@ -186,6 +224,7 @@ export async function getLiveNeuronUsage(env: AppEnv): Promise<NeuronUsageReport
           day: today,
           neurons: cfTodayNeurons,
           requests: cfTodayRequests,
+          recent,
           at: Date.now(),
         }).catch(() => {});
 

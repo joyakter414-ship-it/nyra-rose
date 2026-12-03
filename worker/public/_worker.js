@@ -110,7 +110,23 @@ async function clearNotes(env, chatId) {
   const res = await env.DB.prepare("DELETE FROM notes WHERE chat_id = ?").bind(chatId).run();
   return (res.meta.changes ?? 0) > 0;
 }
+var queryIndexesReady = false;
+async function ensureQueryIndexes(env) {
+  if (queryIndexesReady) return;
+  try {
+    await Promise.all([
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_todos_booking ON todos (booking_id, created_at)").run(),
+      env.DB.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_todos_due_ai ON todos (completed, auto_send, booking_id, scheduled_at_ms)"
+      ).run(),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_bookings_phone ON bookings (phone, created_at)").run()
+    ]);
+    queryIndexesReady = true;
+  } catch {
+  }
+}
 async function getTodos(env, chatId, onlyPending = false) {
+  await ensureQueryIndexes(env);
   let query = "SELECT * FROM todos";
   const params = [];
   const clauses = [];
@@ -229,6 +245,7 @@ async function deleteTodo(env, id) {
   return (res.meta.changes ?? 0) > 0;
 }
 async function getDueAiTodos(env, now) {
+  await ensureQueryIndexes(env);
   const { results } = await env.DB.prepare(
     `SELECT * FROM todos
      WHERE completed = 0
@@ -458,6 +475,7 @@ async function updateBooking(env, id, patch) {
   return next;
 }
 async function getDueFollowups(env, now) {
+  await ensureQueryIndexes(env);
   const { results } = await env.DB.prepare(
     `SELECT * FROM bookings
      WHERE next_followup_at IS NOT NULL
@@ -476,43 +494,48 @@ async function deleteBooking(env, id) {
   return (res.meta.changes ?? 0) > 0;
 }
 async function findLatestBookingForChat(env, chatId, senderPhone) {
+  await ensureQueryIndexes(env);
   const cleanChat = (chatId || "").trim();
+  const byChat = await env.DB.prepare("SELECT * FROM bookings WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1").bind(cleanChat).first().catch(() => null);
+  if (byChat) return byChat;
   const cleanDigits = (senderPhone || (cleanChat.includes("@") ? cleanChat.split("@")[0] : cleanChat)).replace(/\D/g, "");
   if (cleanDigits.length >= 7) {
-    const res = await env.DB.prepare(
-      `SELECT * FROM bookings
-       WHERE chat_id = ?
-          OR phone = ?
-          OR phone = ?
-          OR (length(phone) >= 7 AND phone LIKE ?)
-       ORDER BY created_at DESC LIMIT 1`
-    ).bind(cleanChat, cleanDigits, `+${cleanDigits}`, `%${cleanDigits.slice(-8)}%`).first().catch(() => null);
-    if (res) return res;
+    const byExactPhone = await env.DB.prepare(
+      "SELECT * FROM bookings WHERE phone IN (?, ?) ORDER BY created_at DESC LIMIT 1"
+    ).bind(cleanDigits, `+${cleanDigits}`).first().catch(() => null);
+    if (byExactPhone) return byExactPhone;
+    if (cleanDigits.length >= 8) {
+      const bySuffix = await env.DB.prepare(
+        "SELECT * FROM bookings WHERE length(phone) >= 7 AND phone LIKE ? ORDER BY created_at DESC LIMIT 1"
+      ).bind(`%${cleanDigits.slice(-8)}%`).first().catch(() => null);
+      if (bySuffix) return bySuffix;
+    }
   }
-  return await env.DB.prepare("SELECT * FROM bookings WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1").bind(cleanChat).first().catch(() => null);
+  return null;
 }
+var budgetSchemaReady = false;
 async function ensureBudgetTable(env) {
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS budget_entries (
-      id          TEXT PRIMARY KEY,
-      type        TEXT NOT NULL CHECK (type IN ('income', 'expense')),
-      date        TEXT NOT NULL,
-      amount      REAL NOT NULL DEFAULT 0,
-      source      TEXT NOT NULL,
-      category    TEXT,
-      notes       TEXT,
-      created_at  INTEGER NOT NULL
-    )
-  `).run().catch(() => {
-  });
-  await env.DB.prepare(`
-    CREATE INDEX IF NOT EXISTS idx_budget_type_date ON budget_entries (type, date)
-  `).run().catch(() => {
-  });
-  await env.DB.prepare(`
-    CREATE INDEX IF NOT EXISTS idx_budget_created ON budget_entries (created_at DESC)
-  `).run().catch(() => {
-  });
+  if (budgetSchemaReady) return;
+  try {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS budget_entries (
+        id          TEXT PRIMARY KEY,
+        type        TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        date        TEXT NOT NULL,
+        amount      REAL NOT NULL DEFAULT 0,
+        source      TEXT NOT NULL,
+        category    TEXT,
+        notes       TEXT,
+        created_at  INTEGER NOT NULL
+      )
+    `).run();
+    await Promise.all([
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_budget_type_date ON budget_entries (type, date)`).run(),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_budget_created ON budget_entries (created_at DESC)`).run()
+    ]);
+    budgetSchemaReady = true;
+  } catch {
+  }
 }
 async function getBudgetEntries(env, type, startDate, endDate) {
   await ensureBudgetTable(env);
@@ -660,6 +683,31 @@ async function getLiveNeuronUsage(env) {
   const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const accountId = env.CF_ACCOUNT_ID || "b1063110432e3589537a148bd49d57ee";
   try {
+    const [cached, d1Today] = await Promise.all([
+      kvGet(env, CF_TODAY_CACHE_KEY).catch(() => null),
+      env.DB.prepare("SELECT neurons, requests FROM usage WHERE day = ?").bind(today).first().catch(() => null)
+    ]);
+    if (cached && cached.day === today && Date.now() - cached.at < 12e4 && Array.isArray(cached.recent)) {
+      const effectiveTodayNeurons = Math.round(Math.max(Number(cached.neurons ?? 0), Number(d1Today?.neurons ?? 0)) * 10) / 10;
+      const effectiveTodayRequests = Math.max(Number(cached.requests ?? 0), Number(d1Today?.requests ?? 0));
+      return {
+        isLive: true,
+        accountWide: true,
+        freePerDay: FREE_NEURONS_PER_DAY,
+        limitReached: effectiveTodayNeurons >= FREE_NEURONS_PER_DAY,
+        remainingNeurons: Math.max(0, Math.round((FREE_NEURONS_PER_DAY - effectiveTodayNeurons) * 10) / 10),
+        resetsAtMs: getUtcDayResetMs(),
+        today: {
+          day: today,
+          neurons: effectiveTodayNeurons,
+          requests: effectiveTodayRequests
+        },
+        recent: cached.recent
+      };
+    }
+  } catch {
+  }
+  try {
     const accessToken = await getCloudflareAccessToken(env);
     if (accessToken) {
       const startDate = new Date(Date.now() - 7 * 24 * 3600 * 1e3).toISOString().slice(0, 10);
@@ -705,6 +753,7 @@ async function getLiveNeuronUsage(env) {
           day: today,
           neurons: cfTodayNeurons,
           requests: cfTodayRequests,
+          recent,
           at: Date.now()
         }).catch(() => {
         });
@@ -2284,14 +2333,33 @@ async function generateSmartFollowupMessage(env, b, nowMs = Date.now()) {
   const jid = cleanDigits.length >= 7 ? `${cleanDigits}@s.whatsapp.net` : null;
   let history = [];
   try {
-    const rows = await env.DB.prepare(
-      `SELECT role, content, sender_name FROM messages
-       WHERE chat_id = ?
-          OR chat_id = ?
-          OR (length(chat_id) >= 7 AND (chat_id LIKE ? OR chat_id LIKE ?))
-       ORDER BY created_at DESC LIMIT 20`
-    ).bind(rawChat, jid || rawChat, `%${cleanDigits}%`, `%${cleanDigits.slice(-8)}%`).all();
-    history = (rows.results || []).reverse();
+    const candidates = Array.from(
+      new Set(
+        [
+          rawChat,
+          jid,
+          cleanDigits.length >= 7 ? `${cleanDigits}@s.whatsapp.net` : null,
+          cleanDigits.length >= 7 ? `${cleanDigits}@lid` : null
+        ].filter((x) => Boolean(x))
+      )
+    );
+    if (candidates.length > 0) {
+      const placeholders = candidates.map(() => "?").join(",");
+      const exactRows = await env.DB.prepare(
+        `SELECT role, content, sender_name FROM messages
+         WHERE chat_id IN (${placeholders})
+         ORDER BY created_at DESC LIMIT 20`
+      ).bind(...candidates).all();
+      history = (exactRows.results || []).reverse();
+    }
+    if (history.length === 0 && cleanDigits.length >= 8) {
+      const rows = await env.DB.prepare(
+        `SELECT role, content, sender_name FROM messages
+         WHERE chat_id LIKE ?
+         ORDER BY created_at DESC LIMIT 20`
+      ).bind(`%${cleanDigits.slice(-8)}%`).all();
+      history = (rows.results || []).reverse();
+    }
   } catch (err) {
     console.warn("Failed fetching conversation messages for smart follow-up:", err);
   }
@@ -2414,11 +2482,12 @@ async function processDueFollowups(env) {
     }
     const isZeroNeuronEssential = b.followup_type === "call_reminder" || b.status === "booked" || b.status === "confirmed" || b.followup_type === "client_date" || Boolean(b.custom_followup_msg?.trim());
     if (!isZeroNeuronEssential && enforceQuota) {
+      if (quotaPaused) {
+        continue;
+      }
       const liveQ = await getDailyNeuronStatus(env).catch(() => null);
       if (liveQ?.limitReached) {
         quotaPaused = true;
-      }
-      if (quotaPaused) {
         continue;
       }
     }

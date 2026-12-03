@@ -216,7 +216,26 @@ export interface Todo {
   created_at: number;
 }
 
+let queryIndexesReady = false;
+
+export async function ensureQueryIndexes(env: AppEnv): Promise<void> {
+  if (queryIndexesReady) return;
+  try {
+    await Promise.all([
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_todos_booking ON todos (booking_id, created_at)").run(),
+      env.DB.prepare(
+        "CREATE INDEX IF NOT EXISTS idx_todos_due_ai ON todos (completed, auto_send, booking_id, scheduled_at_ms)",
+      ).run(),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_bookings_phone ON bookings (phone, created_at)").run(),
+    ]);
+    queryIndexesReady = true;
+  } catch {
+    // Retry on next request once D1 is writable
+  }
+}
+
 export async function getTodos(env: AppEnv, chatId?: string, onlyPending = false): Promise<Todo[]> {
+  await ensureQueryIndexes(env);
   let query = "SELECT * FROM todos";
   const params: unknown[] = [];
   const clauses: string[] = [];
@@ -370,6 +389,7 @@ export async function deleteTodo(env: AppEnv, id: string): Promise<boolean> {
 }
 
 export async function getDueAiTodos(env: AppEnv, now: number): Promise<Todo[]> {
+  await ensureQueryIndexes(env);
   const { results } = await env.DB.prepare(
     `SELECT * FROM todos
      WHERE completed = 0
@@ -725,6 +745,7 @@ export async function updateBooking(
 }
 
 export async function getDueFollowups(env: AppEnv, now: number): Promise<Booking[]> {
+  await ensureQueryIndexes(env);
   const { results } = await env.DB.prepare(
     `SELECT * FROM bookings
      WHERE next_followup_at IS NOT NULL
@@ -750,26 +771,35 @@ export async function findLatestBookingForChat(
   chatId: string,
   senderPhone?: string | null,
 ): Promise<Booking | null> {
+  await ensureQueryIndexes(env);
   const cleanChat = (chatId || "").trim();
-  const cleanDigits = (senderPhone || (cleanChat.includes("@") ? cleanChat.split("@")[0] : cleanChat)).replace(/\D/g, "");
-  if (cleanDigits.length >= 7) {
-    const res = await env.DB.prepare(
-      `SELECT * FROM bookings
-       WHERE chat_id = ?
-          OR phone = ?
-          OR phone = ?
-          OR (length(phone) >= 7 AND phone LIKE ?)
-       ORDER BY created_at DESC LIMIT 1`
-    )
-      .bind(cleanChat, cleanDigits, `+${cleanDigits}`, `%${cleanDigits.slice(-8)}%`)
-      .first<Booking>()
-      .catch(() => null);
-    if (res) return res;
-  }
-  return await env.DB.prepare("SELECT * FROM bookings WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1")
+  const byChat = await env.DB.prepare("SELECT * FROM bookings WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1")
     .bind(cleanChat)
     .first<Booking>()
     .catch(() => null);
+  if (byChat) return byChat;
+
+  const cleanDigits = (senderPhone || (cleanChat.includes("@") ? cleanChat.split("@")[0] : cleanChat)).replace(/\D/g, "");
+  if (cleanDigits.length >= 7) {
+    const byExactPhone = await env.DB.prepare(
+      "SELECT * FROM bookings WHERE phone IN (?, ?) ORDER BY created_at DESC LIMIT 1"
+    )
+      .bind(cleanDigits, `+${cleanDigits}`)
+      .first<Booking>()
+      .catch(() => null);
+    if (byExactPhone) return byExactPhone;
+
+    if (cleanDigits.length >= 8) {
+      const bySuffix = await env.DB.prepare(
+        "SELECT * FROM bookings WHERE length(phone) >= 7 AND phone LIKE ? ORDER BY created_at DESC LIMIT 1"
+      )
+        .bind(`%${cleanDigits.slice(-8)}%`)
+        .first<Booking>()
+        .catch(() => null);
+      if (bySuffix) return bySuffix;
+    }
+  }
+  return null;
 }
 
 // ── Budget & Vault Management (Income, Expense, Stock) ─────────────────────────
@@ -795,27 +825,32 @@ export interface BudgetSummary {
   expenseCount: number;
 }
 
+let budgetSchemaReady = false;
+
 export async function ensureBudgetTable(env: AppEnv): Promise<void> {
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS budget_entries (
-      id          TEXT PRIMARY KEY,
-      type        TEXT NOT NULL CHECK (type IN ('income', 'expense')),
-      date        TEXT NOT NULL,
-      amount      REAL NOT NULL DEFAULT 0,
-      source      TEXT NOT NULL,
-      category    TEXT,
-      notes       TEXT,
-      created_at  INTEGER NOT NULL
-    )
-  `).run().catch(() => {});
+  if (budgetSchemaReady) return;
+  try {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS budget_entries (
+        id          TEXT PRIMARY KEY,
+        type        TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+        date        TEXT NOT NULL,
+        amount      REAL NOT NULL DEFAULT 0,
+        source      TEXT NOT NULL,
+        category    TEXT,
+        notes       TEXT,
+        created_at  INTEGER NOT NULL
+      )
+    `).run();
 
-  await env.DB.prepare(`
-    CREATE INDEX IF NOT EXISTS idx_budget_type_date ON budget_entries (type, date)
-  `).run().catch(() => {});
-
-  await env.DB.prepare(`
-    CREATE INDEX IF NOT EXISTS idx_budget_created ON budget_entries (created_at DESC)
-  `).run().catch(() => {});
+    await Promise.all([
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_budget_type_date ON budget_entries (type, date)`).run(),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_budget_created ON budget_entries (created_at DESC)`).run(),
+    ]);
+    budgetSchemaReady = true;
+  } catch {
+    // Will retry when D1 is available
+  }
 }
 
 export async function getBudgetEntries(
