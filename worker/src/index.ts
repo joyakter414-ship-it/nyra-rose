@@ -446,17 +446,45 @@ async function dashboardRoutes(request: Request, env: AppEnv, url: URL): Promise
     case "GET /api/todos": {
       const chat = url.searchParams.get("chat") || undefined;
       const now = Date.now();
-      const allBookings = await getBookings(env).catch(() => []);
-      for (const b of allBookings) {
+      const [allBookings, initialTodos] = await Promise.all([
+        getBookings(env).catch(() => []),
+        getTodos(env, chat),
+      ]);
+
+      const todoByBookingId = new Map<string, (typeof initialTodos)[number]>();
+      for (const t of initialTodos) {
+        if (t.booking_id && !todoByBookingId.has(t.booking_id)) {
+          todoByBookingId.set(t.booking_id, t);
+        }
+      }
+
+      const toSync = allBookings.filter((b) => {
         if (!b.timezone) {
           b.timezone = detectTimezoneFromPhone(b.phone || b.chat_id)?.code || "BD";
         }
-        if (b.next_followup_at) {
-          await syncBookingToTodo(env, b, now);
-        }
+        if (chat) return false;
+        const isStopped =
+          !b.next_followup_at ||
+          b.followup_type === "rejected" ||
+          b.status === "not_interested" ||
+          b.status === "fake_lead" ||
+          b.status === "completed" ||
+          b.status === "cancelled";
+        const existing = todoByBookingId.get(b.id);
+        return isStopped
+          ? Boolean(existing && existing.completed === 0)
+          : !existing ||
+              existing.completed !== 0 ||
+              Math.abs((existing.scheduled_at_ms || 0) - b.next_followup_at!) > 60_000;
+      });
+
+      if (toSync.length > 0) {
+        await Promise.all(toSync.slice(0, 20).map((b) => syncBookingToTodo(env, b, now)));
+        const todos = await getTodos(env, chat);
+        return json({ todos, bookings: allBookings });
       }
-      const todos = await getTodos(env, chat);
-      return json({ todos, bookings: allBookings });
+
+      return json({ todos: initialTodos, bookings: allBookings });
     }
 
     case "POST /api/todos": {

@@ -41,7 +41,6 @@ function signOut() {
   clearInterval(pollTimer);
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
-  window.location.reload();
 }
 
 $("#login-form").addEventListener("submit", async (e) => {
@@ -51,11 +50,17 @@ $("#login-form").addEventListener("submit", async (e) => {
   try {
     await enterApp();
     localStorage.setItem("nr_password", password);
-  } catch {
-    $("#login-error").textContent = "That password is not recognised.";
+  } catch (err) {
+    $("#login-error").textContent =
+      err?.message === "Unauthorized"
+        ? "That password is not recognised."
+        : `Login failed: ${err?.message || "Please try again."}`;
   }
 });
-$("#logout").addEventListener("click", signOut);
+$("#logout").addEventListener("click", () => {
+  signOut();
+  window.location.reload();
+});
 
 async function enterApp() {
   await refreshOverview();
