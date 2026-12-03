@@ -62,7 +62,74 @@ $("#logout").addEventListener("click", () => {
   window.location.reload();
 });
 
+let lastUserActivityAt = Date.now();
+let isWindowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+let windowBlurredAt = isWindowFocused ? 0 : Date.now();
+let lastWakeSyncAt = 0;
+
+const IDLE_STANDBY_MS = 90_000;
+const BLUR_GRACE_MS = 10_000;
+
+function isSessionActivelyOpen() {
+  if (document.hidden) return false;
+  const now = Date.now();
+  if (!isWindowFocused && now - windowBlurredAt > BLUR_GRACE_MS) return false;
+  if (now - lastUserActivityAt > IDLE_STANDBY_MS) return false;
+  return true;
+}
+
+function refreshActiveTabOnWake() {
+  if (!password || !$("#app") || $("#app").classList.contains("hidden")) return;
+  const now = Date.now();
+  if (now - lastWakeSyncAt < 4000) return;
+  lastWakeSyncAt = now;
+  refreshOverview().catch(() => {});
+  const activeTab = document.querySelector(".tab.active")?.dataset?.tab;
+  if (activeTab === "home" || activeTab === "todos") loadTodos().catch(() => {});
+  else if (activeTab === "bookings") loadBookings().catch(() => {});
+  else if (activeTab === "chats") loadChats().catch(() => {});
+  else if (activeTab === "budget") loadBudget().catch(() => {});
+}
+
+function noteUserActivity(triggerWake = false) {
+  const wasInactive = !isSessionActivelyOpen();
+  lastUserActivityAt = Date.now();
+  if (triggerWake && wasInactive && isSessionActivelyOpen()) {
+    refreshActiveTabOnWake();
+  }
+}
+
+["pointerdown", "keydown", "wheel", "touchstart"].forEach((evt) => {
+  window.addEventListener(evt, () => noteUserActivity(true), { passive: true });
+});
+window.addEventListener("mousemove", () => noteUserActivity(true), { passive: true });
+window.addEventListener("scroll", () => noteUserActivity(true), { passive: true });
+
+window.addEventListener("focus", () => {
+  isWindowFocused = true;
+  windowBlurredAt = 0;
+  lastUserActivityAt = Date.now();
+  refreshActiveTabOnWake();
+});
+window.addEventListener("blur", () => {
+  isWindowFocused = false;
+  windowBlurredAt = Date.now();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    isWindowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+    windowBlurredAt = isWindowFocused ? 0 : Date.now();
+    lastUserActivityAt = Date.now();
+    refreshActiveTabOnWake();
+  } else {
+    windowBlurredAt = Date.now();
+  }
+});
+
 async function enterApp() {
+  lastUserActivityAt = Date.now();
+  isWindowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  windowBlurredAt = isWindowFocused ? 0 : Date.now();
   await refreshOverview();
   loadTodos().catch(() => {});
   initAnimeCompanion();
@@ -73,15 +140,22 @@ async function enterApp() {
   let tick = 0;
   pollTimer = setInterval(() => {
     if (document.hidden) return;
+    const isActive = isSessionActivelyOpen();
+    const awaitingQr = overview?.gateway?.state === "qr";
+    if (!isActive && !awaitingQr) return;
+
     tick++;
     if (!$("#tab-home").classList.contains("hidden")) {
       refreshOverview().catch(() => {});
+      if (!isActive) return;
       if (tick % 2 === 0) {
         loadTodos().catch(() => {});
       } else {
         if (typeof renderHomeTodayTasks === "function") renderHomeTodayTasks();
         if (typeof renderHomeTodayLeads === "function") renderHomeTodayLeads();
       }
+    } else if (!isActive) {
+      return;
     } else if (!$("#tab-todos").classList.contains("hidden")) {
       const activeTag = document.activeElement?.tagName;
       const modalOpen = !$("#todo-edit-modal")?.classList.contains("hidden");
@@ -4251,6 +4325,7 @@ $("#hero-today-leads-kpi")?.addEventListener("click", () => {
 
 // Live Studio Clock, Hero Metrics & Nav Count Badges
 function updateStudioPulse() {
+  if (document.hidden) return;
   const now = Date.now();
   const bdtDate = new Date(now + 6 * 3600000);
   const hr = String(bdtDate.getUTCHours()).padStart(2, "0");
@@ -4258,7 +4333,9 @@ function updateStudioPulse() {
   const sc = String(bdtDate.getUTCSeconds()).padStart(2, "0");
 
   const clockEl = $("#topbar-clock-text");
-  if (clockEl) clockEl.textContent = `${hr}:${mn}:${sc} BD`;
+  if (clockEl) {
+    clockEl.textContent = isSessionActivelyOpen() ? `${hr}:${mn}:${sc} BD` : `⏸️ Standby · ${hr}:${mn} BD`;
+  }
 
   const gw = overview?.gateway;
   const gwDot = $("#topbar-gw-dot");
